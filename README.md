@@ -70,33 +70,52 @@ Al terminar, abre una nueva sesión de root (o ejecuta `source /root/.bashrc`) p
 
 ## Ubuntu Desktop
 
-`ubuntu-desktop.sh` funciona igual que `install.sh` (menú con los cambios, resumen y
-confirmación), pero con tareas pensadas para un Ubuntu Desktop recién instalado:
-
-- Pregunta el nombre del equipo y lo añade a `/etc/hosts` como `nombre.home.arpa`.
-- Actualiza el sistema (`apt full-upgrade` y `autoremove`).
-- Instala `openssh-server`, `curl`, `git`, `vim`, `htop`, `build-essential`, `gnome-tweaks` y
-  `gnome-shell-extension-manager` (cada paquete se puede elegir por separado).
-- Instala Visual Studio Code y el navegador Brave desde sus repositorios apt oficiales
-  (Microsoft y Brave), así que se actualizan con el resto del sistema (`apt upgrade`).
-- Activa y arranca el servicio SSH.
-- Activa el cortafuegos `ufw`, permitiendo SSH si está instalado.
-- Instala Flatpak y añade el repositorio Flathub.
-- Ajustes de GNOME: tema oscuro, porcentaje de batería, día de la semana en el reloj, ventanas
-  nuevas centradas, dock en la parte inferior y minimizar al hacer clic en el dock. Se escriben
-  en `/usr/share/glib-2.0/schemas/99_linux-script.gschema.override`, así que cambian los valores
-  **por defecto** para todos los usuarios (también los que se creen después) sin necesidad de
-  tener la sesión abierta. Si un usuario ya había cambiado un ajuste, se respeta su valor.
-  Se ven al cerrar e iniciar sesión.
-- Pone el prompt de `root` en rojo.
-- Reinicia el equipo al terminar (no marcado por defecto).
-
-Uso (Ubuntu ya trae `sudo` y `wget`):
+`ubuntu-desktop.sh` está pensado para un Ubuntu Desktop recién instalado (probado con los
+esquemas de Ubuntu 26.04; también contempla la 24.04). Ejecútalo con `sudo` desde la sesión
+gráfica del usuario:
 
 ```bash
 wget -qO- https://raw.githubusercontent.com/surikata3k/linux-script/main/ubuntu-desktop.sh | sudo bash
 ```
 
-Para personalizarlo, edita las listas `TAREAS` y `SELECCION` (paquetes como `pkg:nombre`) y la
-lista `AJUSTES_GNOME` (`esquema|clave|valor|descripción`). Para saber qué clave corresponde a
-una opción del escritorio, ejecuta `dconf watch /` y cámbiala desde la configuración de GNOME.
+Al empezar hace todas las preguntas y después trabaja solo:
+
+1. **Nombre del equipo** (Intro mantiene el actual). Se añade a `/etc/hosts` como `nombre.home.arpa`.
+2. **Aplicaciones y paquetes** a instalar (todos marcados por defecto):
+   `openssh-server`, `open-vm-tools`, `open-vm-tools-desktop`, `curl`, `git`, `vim`, `htop`,
+   `build-essential`, `gnome-tweaks`, `gnome-shell-extension-manager`, **Visual Studio Code** y
+   **Brave** (desde sus repositorios apt oficiales, así se actualizan con `apt upgrade`) y
+   **Flatpak** con Flathub.
+3. **Cambios de configuración**:
+   - Actualizar el sistema (`apt full-upgrade` y `autoremove`).
+   - Activar el servicio SSH y el cortafuegos `ufw` (permitiendo SSH).
+   - Ajustes de GNOME: tema oscuro, porcentaje de batería, día de la semana en el reloj y
+     ventanas nuevas centradas.
+   - Dock: en la parte inferior, fija la terminal, VS Code y Brave, quita Firefox, App Center y
+     Ayuda, y deja el botón de mostrar aplicaciones al final (a la derecha); al hacer clic en
+     un icono se minimiza la ventana.
+   - Tema **Dracula** en la terminal (Ptyxis en Ubuntu 25.10+, gnome-terminal en 24.04).
+   - Prompt de `root` en rojo.
+   - Reiniciar al terminar (no marcado por defecto).
+
+Los menús funcionan como en `install.sh`: escribe los números para marcar o desmarcar, `t` para
+todos, `n` para ninguno, Intro para continuar o `q` para salir. Antes de aplicar nada muestra un
+resumen y pide confirmación. Sin terminal interactiva aplica lo marcado por defecto.
+
+### Cómo se aplican los ajustes del escritorio
+
+- Se guardan en la base de datos de sistema de dconf (`/etc/dconf/db/local.d/50-linux-script-*`,
+  activada en `/etc/dconf/profile/user`). Son los valores **por defecto para todos los usuarios**,
+  también los que se creen después, y tienen prioridad sobre los valores por defecto de Ubuntu.
+  Cada usuario puede cambiarlos luego desde la configuración.
+- Además se aplican al momento al usuario que ha ejecutado `sudo` si tiene la sesión gráfica
+  abierta (así también cambia su terminal, que ya tiene un perfil propio si la ha abierto).
+- Solo se fijan en el dock las aplicaciones que estén instaladas.
+
+### Personalizar
+
+- Paquetes y aplicaciones: listas `APLICACIONES` y `SEL_APLICACIONES` (un paquete de apt se añade
+  como `pkg:nombre`). Cambios de configuración: listas `TAREAS` y `SEL_TAREAS`.
+- Ajustes del escritorio: listas `AJUSTES_GNOME` y `AJUSTES_DOCK` (`ruta|clave|valor|descripción`),
+  y `DOCK_QUITAR` / `aplicaciones_a_fijar` para el dock. Para saber qué ruta y clave corresponden a
+  una opción, ejecuta `dconf watch /` y cámbiala desde la configuración de GNOME.
