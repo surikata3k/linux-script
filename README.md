@@ -64,3 +64,32 @@ Al terminar, abre una nueva sesión de root (o ejecuta `source /root/.bashrc`) p
 
 - Para añadir o quitar paquetes o tareas, edita las listas `TAREAS` y `SELECCION` (sección «Menú de selección») de `install.sh`; un paquete se añade como `pkg:nombre`.
 - Para añadir otras tareas, crea una función y llámala desde `principal()`.
+
+---
+
+## Ubuntu Desktop (`ubuntu-setup.sh`)
+
+Script pensado para una instalación limpia de **Ubuntu 26.04 Desktop** (sin drivers NVIDIA).
+
+### Qué configura
+
+- **Herramientas CLI:** `git`, `curl`, `tmux`, `htop`, `btop`.
+- **Aplicaciones de escritorio (repositorios APT oficiales):** Brave Browser (`brave-browser`) y Visual Studio Code (`code`).
+- **GNOME:**
+  - Modo oscuro (`prefer-dark`) y color de acento **Teal**.
+  - Dock en la parte inferior (`BOTTOM`) con tamaño de iconos `26`.
+  - Fondo de pantalla sólido color menta (`#98D8C8` por defecto).
+
+### Uso
+
+Ejecútalo desde una terminal dentro de tu sesión de escritorio (sin `sudo`; el script lo pedirá cuando haga falta):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/surikata3k/linux-script/main/ubuntu-setup.sh | bash
+```
+
+Para usar otro tono de menta sin editar el archivo:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/surikata3k/linux-script/main/ubuntu-setup.sh | MINT_COLOR="#8FD3C1" bash
+```
