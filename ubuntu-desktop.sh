@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 #
 # ubuntu-desktop.sh — Configuración inicial de Ubuntu Desktop recién instalado
-#                     (actualización, paquetes, VS Code, Brave, SSH, cortafuegos, Flatpak,
-#                     ajustes de GNOME, nombre del equipo y prompt de root en rojo)
+#                     (nombre del equipo, aplicaciones y paquetes a elegir, VS Code, Brave,
+#                     SSH, cortafuegos, ajustes de GNOME, dock, terminal Dracula y
+#                     prompt de root en rojo)
 #
-# Ejecución en una línea:
-#   curl -fsSL https://raw.githubusercontent.com/surikata3k/linux-script/main/ubuntu-desktop.sh | sudo bash
-#
-# o con wget (viene instalado por defecto en Ubuntu):
+# Ejecución en una línea (desde la sesión gráfica del usuario, con sudo):
 #   wget -qO- https://raw.githubusercontent.com/surikata3k/linux-script/main/ubuntu-desktop.sh | sudo bash
 #
 set -Eeuo pipefail
@@ -23,6 +21,8 @@ aviso() { echo -e "${AMARILLO}[AVISO]${NC} $*"; }
 error() { echo -e "${ROJO}[ERROR]${NC} $*" >&2; }
 
 trap 'error "Fallo en la línea $LINENO. Abortando."' ERR
+
+SELLO=$(date +%Y%m%d-%H%M%S)
 
 # ---------- Comprobaciones previas ----------
 comprobar_root() {
@@ -46,10 +46,41 @@ comprobar_ubuntu() {
 }
 
 # ¿Hay una terminal para preguntar? Se usa /dev/tty porque, al ejecutar con
-# "curl ... | sudo bash", la entrada estándar es el propio script.
+# "wget ... | sudo bash", la entrada estándar es el propio script.
 hay_tty() { { : </dev/tty; } 2>/dev/null; }
 
 hay_systemd() { command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; }
+
+# ---------- Usuario de la sesión gráfica ----------
+# Los ajustes del escritorio se guardan como valores por defecto para todos los
+# usuarios y, además, se aplican al momento al usuario que ha ejecutado sudo si
+# tiene la sesión gráfica abierta (si no, ya tendría sus propios valores guardados
+# y no vería los nuevos valores por defecto).
+USUARIO_ESCRITORIO=""
+detectar_usuario_escritorio() {
+  local u dir
+  u="${SUDO_USER:-}"
+  if [ -z "$u" ] || [ "$u" = root ]; then
+    u=""
+    for dir in /run/user/*/; do   # primer usuario (no root) con sesión abierta
+      [ -S "${dir}bus" ] || continue
+      u=$(id -nu "$(basename "$dir")" 2>/dev/null) || continue
+      [ "$u" != root ] && break
+      u=""
+    done
+  fi
+  USUARIO_ESCRITORIO="$u"
+}
+
+sesion_usuario_activa() {
+  [ -n "$USUARIO_ESCRITORIO" ] && [ -S "/run/user/$(id -u "$USUARIO_ESCRITORIO")/bus" ]
+}
+
+como_usuario() {   # ejecuta un comando en la sesión gráfica del usuario
+  runuser -u "$USUARIO_ESCRITORIO" -- env \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u "$USUARIO_ESCRITORIO")/bus" \
+    XDG_CURRENT_DESKTOP="ubuntu:GNOME" "$@"
+}
 
 # ---------- Paquetes ----------
 export DEBIAN_FRONTEND=noninteractive
@@ -71,44 +102,6 @@ instalar_paquetes() {
   [ "${#PAQUETES[@]}" -gt 0 ] || return 0
   info "Instalando: ${PAQUETES[*]}"
   apt-get "${APT_OPCIONES[@]}" install "${PAQUETES[@]}"
-}
-
-# ---------- SSH ----------
-activar_ssh() {
-  if ! dpkg -s openssh-server >/dev/null 2>&1; then
-    aviso "openssh-server no está instalado; no se puede activar el servicio SSH."
-    return 0
-  fi
-  if hay_systemd; then
-    info "Activando el servicio SSH..."
-    systemctl enable --now ssh
-  else
-    aviso "systemd no está activo; no se ha podido arrancar el servicio SSH."
-  fi
-}
-
-# ---------- Cortafuegos (ufw) ----------
-configurar_cortafuegos() {
-  if ! command -v ufw >/dev/null 2>&1; then
-    info "Instalando ufw..."
-    apt-get "${APT_OPCIONES[@]}" install ufw
-  fi
-  if dpkg -s openssh-server >/dev/null 2>&1; then
-    info "Permitiendo SSH en el cortafuegos..."
-    ufw allow OpenSSH >/dev/null || ufw allow 22/tcp
-  fi
-  info "Activando el cortafuegos (ufw): se bloquean las conexiones entrantes no permitidas..."
-  if ! ufw --force enable; then
-    aviso "No se ha podido activar ufw (¿falta soporte de iptables/nftables en el kernel?)."
-  fi
-}
-
-# ---------- Flatpak + Flathub ----------
-configurar_flatpak() {
-  info "Instalando Flatpak y añadiendo el repositorio Flathub..."
-  apt-get "${APT_OPCIONES[@]}" install flatpak
-  flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-  aviso "Las aplicaciones de Flathub aparecerán en el menú tras cerrar e iniciar sesión."
 }
 
 # ---------- Aplicaciones de repositorios oficiales externos ----------
@@ -197,69 +190,227 @@ instalar_aplicaciones_externas() {
   apt-get "${APT_OPCIONES[@]}" install "${PAQUETES_EXTERNOS[@]}"
 }
 
-# ---------- Ajustes de GNOME ----------
-# Se cambian los valores POR DEFECTO para todos los usuarios con un fichero
-# .gschema.override (igual que hace el paquete ubuntu-settings). No hace falta
-# tener la sesión gráfica abierta y se aplica también a los usuarios nuevos.
-# Si un usuario ya había cambiado un ajuste, se respeta su valor.
-DIR_ESQUEMAS="/usr/share/glib-2.0/schemas"
-FICHERO_OVERRIDE="$DIR_ESQUEMAS/99_linux-script.gschema.override"
-# esquema|clave|valor (en formato GVariant: textos entre comillas simples)|descripción
-AJUSTES_GNOME=(
-  "org.gnome.desktop.interface|color-scheme|'prefer-dark'|Tema oscuro"
-  "org.gnome.desktop.interface|gtk-theme|'Yaru-dark'|Tema oscuro en las aplicaciones GTK3"
-  "org.gnome.desktop.interface|show-battery-percentage|true|Porcentaje de batería en la barra superior"
-  "org.gnome.desktop.interface|clock-show-weekday|true|Día de la semana en el reloj"
-  "org.gnome.mutter|center-new-windows|true|Abrir las ventanas nuevas centradas"
-  "org.gnome.shell.extensions.dash-to-dock|dock-position|'BOTTOM'|Dock en la parte inferior"
-  "org.gnome.shell.extensions.dash-to-dock|click-action|'minimize'|Minimizar al hacer clic en el icono del dock"
-)
+# ---------- Flatpak + Flathub ----------
+configurar_flatpak() {
+  info "Instalando Flatpak y añadiendo el repositorio Flathub..."
+  apt-get "${APT_OPCIONES[@]}" install flatpak
+  flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+  aviso "Las aplicaciones de Flathub aparecerán en el menú tras cerrar e iniciar sesión."
+}
 
-esquema_existe() {
-  if command -v gsettings >/dev/null 2>&1; then
-    gsettings list-schemas 2>/dev/null | grep -qxF "$1"
+# ---------- SSH ----------
+activar_ssh() {
+  if ! dpkg -s openssh-server >/dev/null 2>&1; then
+    aviso "openssh-server no está instalado; no se puede activar el servicio SSH."
+    return 0
+  fi
+  if hay_systemd; then
+    info "Activando el servicio SSH..."
+    systemctl enable --now ssh
   else
-    [ -f "$DIR_ESQUEMAS/$1.gschema.xml" ]
+    aviso "systemd no está activo; no se ha podido arrancar el servicio SSH."
   fi
 }
 
-configurar_gnome() {
-  local linea esquema clave valor desc anterior="" aplicados=0
-  if [ ! -d "$DIR_ESQUEMAS" ] || ! command -v glib-compile-schemas >/dev/null 2>&1; then
-    aviso "No se encuentran los esquemas de GNOME; no se aplican los ajustes del escritorio."
-    return 0
+# ---------- Cortafuegos (ufw) ----------
+configurar_cortafuegos() {
+  if ! command -v ufw >/dev/null 2>&1; then
+    info "Instalando ufw..."
+    apt-get "${APT_OPCIONES[@]}" install ufw
   fi
-  info "Escribiendo los ajustes de GNOME en $FICHERO_OVERRIDE..."
+  if dpkg -s openssh-server >/dev/null 2>&1; then
+    info "Permitiendo SSH en el cortafuegos..."
+    ufw allow OpenSSH >/dev/null || ufw allow 22/tcp
+  fi
+  info "Activando el cortafuegos (ufw): se bloquean las conexiones entrantes no permitidas..."
+  if ! ufw --force enable; then
+    aviso "No se ha podido activar ufw (¿falta soporte de iptables/nftables en el kernel?)."
+  fi
+}
+
+# ---------- Ajustes del escritorio (dconf) ----------
+# Los valores se escriben en la base de datos de sistema de dconf
+# (/etc/dconf/db/local.d/), que tiene prioridad sobre los valores por defecto de
+# Ubuntu (incluidos los de la sesión "ubuntu") y sirve también para rutas como los
+# perfiles de la terminal. Cada usuario puede cambiarlos después.
+# Formato de cada ajuste: ruta|clave|valor (GVariant: textos entre comillas simples)|descripción
+DIR_DCONF="/etc/dconf"
+
+activar_perfil_dconf() {
+  local perfil="$DIR_DCONF/profile/user"
+  mkdir -p "$DIR_DCONF/profile" "$DIR_DCONF/db/local.d"
+  if [ ! -f "$perfil" ]; then
+    printf 'user-db:user\nsystem-db:local\n' > "$perfil"
+  elif ! grep -qx 'system-db:local' "$perfil"; then
+    cp -a "$perfil" "$perfil.bak-$SELLO"
+    echo 'system-db:local' >> "$perfil"
+  fi
+}
+
+# escribir_ajustes_sistema NOMBRE_FICHERO AJUSTE...
+escribir_ajustes_sistema() {
+  local fichero="$DIR_DCONF/db/local.d/$1" ajuste ruta clave valor desc anterior=""
+  shift
+  activar_perfil_dconf
   {
-    echo "# Generado por linux-script ($(date +%Y%m%d-%H%M%S))"
-    for linea in "${AJUSTES_GNOME[@]}"; do
-      IFS='|' read -r esquema clave valor desc <<< "$linea"
-      if ! esquema_existe "$esquema"; then
-        aviso "No existe el esquema $esquema; se omite: $desc" >&2
-        continue
-      fi
-      if [ "$esquema" != "$anterior" ]; then
-        echo; echo "[$esquema]"; anterior="$esquema"
+    echo "# Generado por linux-script ($SELLO)"
+    for ajuste in "$@"; do
+      IFS='|' read -r ruta clave valor desc <<< "$ajuste"
+      ruta="${ruta#/}"; ruta="${ruta%/}"
+      if [ "$ruta" != "$anterior" ]; then
+        echo; echo "[$ruta]"; anterior="$ruta"
       fi
       echo "# $desc"
       echo "$clave=$valor"
-      aplicados=$((aplicados + 1))
     done
-  } > "$FICHERO_OVERRIDE.tmp"
+  } > "$fichero"
+  command -v dconf >/dev/null 2>&1 || apt-get "${APT_OPCIONES[@]}" install dconf-cli
+  dconf update
+  info "Ajustes guardados en $fichero (valores por defecto para todos los usuarios)."
+}
 
-  if [ "$aplicados" -eq 0 ]; then
-    rm -f "$FICHERO_OVERRIDE.tmp"
-    aviso "No se ha podido aplicar ningún ajuste de GNOME."
-    return 0
+# aplicar_ajustes_usuario AJUSTE...  (al usuario con la sesión abierta, al momento)
+aplicar_ajustes_usuario() {
+  local ajuste ruta clave valor desc
+  sesion_usuario_activa || return 0
+  for ajuste in "$@"; do
+    IFS='|' read -r ruta clave valor desc <<< "$ajuste"
+    ruta="/${ruta#/}"; ruta="${ruta%/}/"
+    if ! como_usuario dconf write "$ruta$clave" "$valor"; then
+      aviso "No se ha podido aplicar a '$USUARIO_ESCRITORIO': $desc"
+    fi
+  done
+  info "Ajustes aplicados también a la sesión de '$USUARIO_ESCRITORIO'."
+}
+
+aviso_sin_sesion() {
+  sesion_usuario_activa && return 0
+  aviso "No hay ninguna sesión gráfica abierta: los ajustes se verán al iniciar sesión,"
+  aviso "salvo para los usuarios que ya hubieran cambiado esas opciones."
+}
+
+# ---------- Ajustes generales de GNOME ----------
+AJUSTES_GNOME=(
+  "/org/gnome/desktop/interface/|color-scheme|'prefer-dark'|Tema oscuro"
+  "/org/gnome/desktop/interface/|gtk-theme|'Yaru-dark'|Tema oscuro en las aplicaciones GTK3"
+  "/org/gnome/desktop/interface/|show-battery-percentage|true|Porcentaje de batería en la barra superior"
+  "/org/gnome/desktop/interface/|clock-show-weekday|true|Día de la semana en el reloj"
+  "/org/gnome/mutter/|center-new-windows|true|Abrir las ventanas nuevas centradas"
+)
+
+configurar_gnome() {
+  info "Aplicando los ajustes generales de GNOME..."
+  escribir_ajustes_sistema 50-linux-script-gnome "${AJUSTES_GNOME[@]}"
+  aplicar_ajustes_usuario "${AJUSTES_GNOME[@]}"
+  aviso_sin_sesion
+}
+
+# ---------- Dock ----------
+RUTA_DOCK="/org/gnome/shell/extensions/dash-to-dock/"
+AJUSTES_DOCK=(
+  "$RUTA_DOCK|dock-position|'BOTTOM'|Dock en la parte inferior"
+  "$RUTA_DOCK|show-apps-at-top|false|Botón de mostrar aplicaciones al final del dock (a la derecha)"
+  "$RUTA_DOCK|show-apps-always-in-the-edge|true|Botón de mostrar aplicaciones siempre en el extremo"
+  "$RUTA_DOCK|click-action|'minimize'|Minimizar al hacer clic en el icono del dock"
+)
+# Aplicaciones que se quitan del dock: Firefox, App Center y Ayuda
+DOCK_QUITAR='^(firefox|snap-store|org\.gnome\.Yelp|yelp)'
+DIR_APLICACIONES="/usr/share/applications"
+
+aplicaciones_a_fijar() {   # terminal, VS Code y Brave (solo si están instaladas)
+  local d
+  for d in org.gnome.Ptyxis.desktop org.gnome.Terminal.desktop org.gnome.Console.desktop; do
+    if [ -f "$DIR_APLICACIONES/$d" ]; then echo "$d"; break; fi
+  done
+  for d in code.desktop brave-browser.desktop; do
+    if [ -f "$DIR_APLICACIONES/$d" ]; then echo "$d"; fi
+  done
+}
+
+# nuevos_favoritos "['a.desktop', 'b.desktop']" -> lista sin las que se quitan y con las nuevas
+nuevos_favoritos() {
+  local lista="" app
+  while IFS= read -r app; do
+    [ -n "$app" ] && lista+="${lista:+, }'$app'"
+  done < <(
+    { grep -oE "'[^']+'" <<< "$1" | tr -d "'" | grep -vE "$DOCK_QUITAR" || true
+      aplicaciones_a_fijar; } | awk '!visto[$0]++'
+  )
+  echo "[$lista]"
+}
+
+configurar_dock() {
+  local defecto actual
+  info "Configurando el dock..."
+  # Favoritos por defecto de Ubuntu (sin tener en cuenta lo que haya cambiado cada usuario)
+  defecto=$(XDG_CURRENT_DESKTOP=ubuntu:GNOME GSETTINGS_BACKEND=memory \
+            gsettings get org.gnome.shell favorite-apps 2>/dev/null || echo "[]")
+  escribir_ajustes_sistema 50-linux-script-dock "${AJUSTES_DOCK[@]}" \
+    "/org/gnome/shell/|favorite-apps|$(nuevos_favoritos "$defecto")|Aplicaciones fijadas en el dock"
+
+  if sesion_usuario_activa; then
+    actual=$(como_usuario gsettings get org.gnome.shell favorite-apps 2>/dev/null || echo "$defecto")
+    aplicar_ajustes_usuario "${AJUSTES_DOCK[@]}" \
+      "/org/gnome/shell/|favorite-apps|$(nuevos_favoritos "$actual")|Aplicaciones fijadas en el dock"
   fi
-  mv -f "$FICHERO_OVERRIDE.tmp" "$FICHERO_OVERRIDE"
-  if ! glib-compile-schemas --strict "$DIR_ESQUEMAS"; then
-    rm -f "$FICHERO_OVERRIDE"
-    glib-compile-schemas "$DIR_ESQUEMAS"
-    error "Los ajustes de GNOME no son válidos; se ha eliminado $FICHERO_OVERRIDE."
-    return 1
+  aviso_sin_sesion
+}
+
+# ---------- Tema Dracula para la terminal ----------
+# Ubuntu 25.10 y posteriores usan Ptyxis (trae la paleta "dracula");
+# Ubuntu 24.04 usa gnome-terminal (se definen los colores de Dracula).
+PTYXIS_PERFIL="4c696e7578736372697074447261636c"   # perfil propio si el usuario no tiene ninguno
+GTERM_PERFIL="b1dcc9dd-5262-4d8d-a863-c897e6d979b9" # perfil por defecto de gnome-terminal
+DRACULA_PALETA="['#21222C', '#FF5555', '#50FA7B', '#F1FA8C', '#BD93F9', '#FF79C6', '#8BE9FD', '#F8F8F2', '#6272A4', '#FF6E6E', '#69FF94', '#FFFFA5', '#D6ACFF', '#FF92DF', '#A4FFFF', '#FFFFFF']"
+
+ajustes_gnome_terminal() {   # $1 = UUID del perfil de gnome-terminal
+  local r="/org/gnome/terminal/legacy/profiles:/:$1/"
+  printf '%s\n' \
+    "$r|use-theme-colors|false|gnome-terminal: no usar los colores del tema" \
+    "$r|background-color|'#282A36'|gnome-terminal: fondo Dracula" \
+    "$r|foreground-color|'#F8F8F2'|gnome-terminal: texto Dracula" \
+    "$r|bold-color-same-as-fg|true|gnome-terminal: negrita del color del texto" \
+    "$r|cursor-colors-set|true|gnome-terminal: colores del cursor" \
+    "$r|cursor-background-color|'#F8F8F2'|gnome-terminal: cursor" \
+    "$r|cursor-foreground-color|'#282A36'|gnome-terminal: texto bajo el cursor" \
+    "$r|highlight-colors-set|true|gnome-terminal: colores de la selección" \
+    "$r|highlight-background-color|'#44475A'|gnome-terminal: fondo de la selección" \
+    "$r|highlight-foreground-color|'#F8F8F2'|gnome-terminal: texto seleccionado" \
+    "$r|palette|$DRACULA_PALETA|gnome-terminal: paleta Dracula"
+}
+
+uuid_usuario() {   # uuid_usuario CLAVE_DCONF -> valor sin comillas (vacío si no hay)
+  como_usuario dconf read "$1" 2>/dev/null | tr -d "'" || true
+}
+
+configurar_terminal() {
+  local ajustes=() uuid
+  info "Poniendo el tema Dracula en la terminal..."
+  mapfile -t ajustes < <(ajustes_gnome_terminal "$GTERM_PERFIL")
+  ajustes+=(
+    "/org/gnome/Ptyxis/|profile-uuids|['$PTYXIS_PERFIL']|Ptyxis: perfil por defecto"
+    "/org/gnome/Ptyxis/|default-profile-uuid|'$PTYXIS_PERFIL'|Ptyxis: perfil por defecto"
+    "/org/gnome/Ptyxis/Profiles/$PTYXIS_PERFIL/|palette|'dracula'|Ptyxis: paleta Dracula"
+  )
+  escribir_ajustes_sistema 50-linux-script-terminal "${ajustes[@]}"
+
+  if sesion_usuario_activa; then
+    # Si el usuario ya abrió la terminal, tiene su propio perfil: se cambia ese
+    ajustes=()
+    uuid=$(uuid_usuario /org/gnome/terminal/legacy/profiles:/default)
+    mapfile -t ajustes < <(ajustes_gnome_terminal "${uuid:-$GTERM_PERFIL}")
+    uuid=$(uuid_usuario /org/gnome/Ptyxis/default-profile-uuid)
+    if [ -z "$uuid" ]; then
+      uuid="$PTYXIS_PERFIL"
+      ajustes+=(
+        "/org/gnome/Ptyxis/|profile-uuids|['$uuid']|Ptyxis: perfil por defecto"
+        "/org/gnome/Ptyxis/|default-profile-uuid|'$uuid'|Ptyxis: perfil por defecto"
+      )
+    fi
+    ajustes+=("/org/gnome/Ptyxis/Profiles/$uuid/|palette|'dracula'|Ptyxis: paleta Dracula")
+    aplicar_ajustes_usuario "${ajustes[@]}"
   fi
-  aviso "Los ajustes de GNOME se verán al cerrar e iniciar sesión."
+  aviso_sin_sesion
 }
 
 # ---------- Prompt de root en rojo ----------
@@ -302,7 +453,7 @@ preguntar_nombre_equipo() {
   fi
 
   while true; do
-    printf '¿Nombre del equipo? [%s] (Intro para mantenerlo): ' "$actual" >/dev/tty
+    printf '\n¿Nombre del equipo? [%s] (Intro para mantenerlo): ' "$actual" >/dev/tty
     IFS= read -r respuesta </dev/tty || respuesta=""
     respuesta="${respuesta:-$actual}"
     respuesta="${respuesta,,}"   # a minúsculas
@@ -358,72 +509,79 @@ reiniciar_equipo() {
   fi
 }
 
-# ---------- Menú de selección ----------
-# Cada cambio tiene un identificador y si está marcado (1) o no (0).
+# ---------- Menús de selección ----------
+# Cada opción tiene un identificador y si está marcada (1) o no (0).
 # Un paquete de apt se añade como "pkg:nombre".
-TAREAS=(nombre actualizar pkg:openssh-server pkg:curl pkg:git pkg:vim pkg:htop pkg:build-essential pkg:gnome-tweaks pkg:gnome-shell-extension-manager vscode brave ssh cortafuegos flatpak gnome prompt reiniciar)
-SELECCION=(1   1          1                  1        1       1       1        1                  1                1                                1      1     1   1           1       1     1      0)
+APLICACIONES=(pkg:openssh-server pkg:open-vm-tools pkg:open-vm-tools-desktop pkg:curl pkg:git pkg:vim pkg:htop pkg:build-essential pkg:gnome-tweaks pkg:gnome-shell-extension-manager vscode brave flatpak)
+SEL_APLICACIONES=(1              1                 1                         1        1       1       1        1                  1                1                                1      1     1)
+
+TAREAS=(actualizar ssh cortafuegos gnome dock terminal prompt reiniciar)
+SEL_TAREAS=(1      1   1           1     1    1        1      0)
 # "reiniciar" va siempre al final y no está marcado por defecto.
-descripcion_tarea() {
+
+descripcion() {
+  local p
   case "$1" in
-    nombre)       echo "Cambiar el nombre del equipo y añadirlo a /etc/hosts como nombre.${DOMINIO_LOCAL}" ;;
+    pkg:open-vm-tools)         p="open-vm-tools (herramientas para máquinas virtuales VMware)" ;;
+    pkg:open-vm-tools-desktop) p="open-vm-tools-desktop (copiar/pegar y ajuste de pantalla en VMware)" ;;
+    pkg:*)                     p="${1#pkg:}" ;;
+  esac
+  case "$1" in
+    pkg:*)        if dpkg -s "${1#pkg:}" >/dev/null 2>&1; then echo "$p (ya instalado)"; else echo "$p"; fi ;;
+    vscode)       if dpkg -s code >/dev/null 2>&1; then echo "Visual Studio Code (ya instalado)"
+                  else echo "Visual Studio Code (repositorio oficial de Microsoft)"; fi ;;
+    brave)        if dpkg -s brave-browser >/dev/null 2>&1; then echo "Navegador Brave (ya instalado)"
+                  else echo "Navegador Brave (repositorio oficial de Brave)"; fi ;;
+    flatpak)      echo "Flatpak con el repositorio Flathub" ;;
     actualizar)   echo "Actualizar el sistema (apt full-upgrade y autoremove)" ;;
-    pkg:*)        local p="${1#pkg:}"
-                  if dpkg -s "$p" >/dev/null 2>&1; then echo "Instalar $p (ya instalado)"
-                  else echo "Instalar $p"; fi ;;
-    vscode)       if dpkg -s code >/dev/null 2>&1; then echo "Instalar Visual Studio Code (ya instalado)"
-                  else echo "Instalar Visual Studio Code (repositorio oficial de Microsoft)"; fi ;;
-    brave)        if dpkg -s brave-browser >/dev/null 2>&1; then echo "Instalar el navegador Brave (ya instalado)"
-                  else echo "Instalar el navegador Brave (repositorio oficial de Brave)"; fi ;;
     ssh)          echo "Activar y arrancar el servicio SSH" ;;
     cortafuegos)  echo "Activar el cortafuegos ufw (permitiendo SSH si está instalado)" ;;
-    flatpak)      echo "Instalar Flatpak y añadir el repositorio Flathub" ;;
-    gnome)        echo "Ajustes de GNOME: tema oscuro, % de batería, dock abajo, etc." ;;
+    gnome)        echo "Ajustes de GNOME: tema oscuro, % de batería, día de la semana, ventanas centradas" ;;
+    dock)         echo "Dock: abajo, fijar terminal/VS Code/Brave, quitar Firefox/App Center/Ayuda, botón de aplicaciones a la derecha" ;;
+    terminal)     echo "Tema Dracula en la terminal (Ptyxis y gnome-terminal)" ;;
     prompt)       echo "Poner el prompt de root en rojo" ;;
     reiniciar)    echo "Reiniciar el equipo al terminar" ;;
   esac
 }
-seleccionada() {   # ¿está marcada la tarea con este identificador?
+
+seleccionada() {   # ¿está marcada la opción con este identificador (en cualquier menú)?
   local i
+  for i in "${!APLICACIONES[@]}"; do
+    [ "${APLICACIONES[$i]}" = "$1" ] && { [ "${SEL_APLICACIONES[$i]}" = 1 ]; return; }
+  done
   for i in "${!TAREAS[@]}"; do
-    [ "${TAREAS[$i]}" = "$1" ] && { [ "${SELECCION[$i]}" = 1 ]; return; }
+    [ "${TAREAS[$i]}" = "$1" ] && { [ "${SEL_TAREAS[$i]}" = 1 ]; return; }
   done
   return 1
 }
 
-mostrar_menu() {
-  local i marca
-  {
-    echo
-    echo "Cambios que puede hacer el script:"
-    for i in "${!TAREAS[@]}"; do
-      if [ "${SELECCION[$i]}" = 1 ]; then marca="[x]"; else marca="[ ]"; fi
-      printf '  %2d) %s %s\n' "$((i + 1))" "$marca" "$(descripcion_tarea "${TAREAS[$i]}")"
-    done
-    echo
-    echo "Escribe los números para marcar/desmarcar (p. ej.: 2 5), \"t\" = todos, \"n\" = ninguno,"
-    echo "Intro = continuar, \"q\" = salir sin hacer nada."
-  } >/dev/tty
-}
-
-elegir_tareas() {
-  local respuesta n i
-  if ! hay_tty; then
-    aviso "Sin terminal interactiva: se aplicarán los cambios marcados por defecto."
-    return
-  fi
+# elegir_opciones "Título" NOMBRE_LISTA NOMBRE_SELECCION
+elegir_opciones() {
+  local titulo="$1" respuesta n i marca
+  local -n lista="$2" sel="$3"
+  hay_tty || return 0
   while true; do
-    mostrar_menu
-    printf '> ' >/dev/tty
+    {
+      echo
+      echo "$titulo"
+      for i in "${!lista[@]}"; do
+        if [ "${sel[$i]}" = 1 ]; then marca="[x]"; else marca="[ ]"; fi
+        printf '  %2d) %s %s\n' "$((i + 1))" "$marca" "$(descripcion "${lista[$i]}")"
+      done
+      echo
+      echo "Escribe los números para marcar/desmarcar (p. ej.: 2 5), \"t\" = todos, \"n\" = ninguno,"
+      echo "Intro = continuar, \"q\" = salir sin hacer nada."
+      printf '> '
+    } >/dev/tty
     IFS= read -r respuesta </dev/tty || respuesta=""
     case "$respuesta" in
       "")      return ;;
       q|Q)     info "Saliendo sin hacer cambios."; exit 0 ;;
-      t|T)     for i in "${!SELECCION[@]}"; do SELECCION[$i]=1; done ;;
-      n|N)     for i in "${!SELECCION[@]}"; do SELECCION[$i]=0; done ;;
+      t|T)     for i in "${!sel[@]}"; do sel[$i]=1; done ;;
+      n|N)     for i in "${!sel[@]}"; do sel[$i]=0; done ;;
       *)       for n in ${respuesta//,/ }; do
-                 if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le "${#TAREAS[@]}" ]; then
-                   i=$((n - 1)); SELECCION[$i]=$((1 - SELECCION[$i]))
+                 if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le "${#lista[@]}" ]; then
+                   i=$((n - 1)); sel[$i]=$((1 - sel[$i]))
                  else
                    error "Opción no válida: $n"
                  fi
@@ -433,28 +591,23 @@ elegir_tareas() {
 }
 
 confirmar() {
-  local respuesta linea esquema clave valor desc
+  local respuesta t apps=()
   hay_tty || return 0
+  for t in "${APLICACIONES[@]}"; do
+    [[ "$t" != pkg:* ]] && seleccionada "$t" && apps+=("$t")
+  done
   {
     echo
     echo "Se va a aplicar:"
-    seleccionada nombre      && echo "  - Nombre del equipo: $NOMBRE_EQUIPO ($NOMBRE_EQUIPO.$DOMINIO_LOCAL en $FICHERO_HOSTS)"
-    seleccionada actualizar  && echo "  - Actualizar el sistema (apt full-upgrade)"
-    [ "${#PAQUETES[@]}" -gt 0 ] && echo "  - Instalar: ${PAQUETES[*]}"
-    seleccionada vscode      && echo "  - Instalar Visual Studio Code (añade el repositorio de Microsoft)"
-    seleccionada brave       && echo "  - Instalar Brave (añade el repositorio de Brave)"
-    seleccionada ssh        && echo "  - Activar y arrancar el servicio SSH"
-    seleccionada cortafuegos && echo "  - Activar el cortafuegos ufw"
-    seleccionada flatpak     && echo "  - Instalar Flatpak y añadir Flathub"
-    if seleccionada gnome; then
-      echo "  - Ajustes de GNOME (por defecto para todos los usuarios):"
-      for linea in "${AJUSTES_GNOME[@]}"; do
-        IFS='|' read -r esquema clave valor desc <<< "$linea"
-        echo "      $desc"
-      done
+    echo "  - Nombre del equipo: $NOMBRE_EQUIPO ($NOMBRE_EQUIPO.$DOMINIO_LOCAL en $FICHERO_HOSTS)"
+    [ "${#PAQUETES[@]}" -gt 0 ] && echo "  - Instalar paquetes: ${PAQUETES[*]}"
+    [ "${#apps[@]}" -gt 0 ]     && echo "  - Instalar aplicaciones: ${apps[*]}"
+    for t in "${TAREAS[@]}"; do
+      seleccionada "$t" && echo "  - $(descripcion "$t")"
+    done
+    if [ -n "$USUARIO_ESCRITORIO" ]; then
+      echo "  Los ajustes del escritorio se aplican por defecto a todos los usuarios y ahora a '$USUARIO_ESCRITORIO'."
     fi
-    seleccionada prompt      && echo "  - Prompt de root en rojo"
-    seleccionada reiniciar   && echo "  - Reiniciar el equipo al terminar"
     printf '¿Continuar? [S/n]: '
   } >/dev/tty
   IFS= read -r respuesta </dev/tty || respuesta=""
@@ -464,7 +617,7 @@ confirmar() {
   esac
 }
 
-# Ejecuta la función $2 si la tarea $1 está marcada. Se usa "if" y no "&&"
+# Ejecuta la función $2 si la opción $1 está marcada. Se usa "if" y no "&&"
 # para que "set -e" siga deteniendo el script si la función falla.
 si_marcada() {
   if seleccionada "$1"; then "$2"; fi
@@ -472,29 +625,32 @@ si_marcada() {
 
 principal() {
   local t
-  elegir_tareas
-
-  PAQUETES=()
-  for t in "${TAREAS[@]}"; do
-    [[ "$t" == pkg:* ]] && seleccionada "$t" && PAQUETES+=("${t#pkg:}")
-  done
-  if [[ " ${SELECCION[*]} " != *" 1 "* ]]; then
-    info "No has seleccionado ningún cambio."
-    exit 0
+  if ! hay_tty; then
+    aviso "Sin terminal interactiva: se aplicarán las opciones marcadas por defecto."
   fi
 
-  # Las preguntas van antes de instalar para no tener que esperar a que acabe apt
-  si_marcada nombre preguntar_nombre_equipo
+  # Primero las preguntas, para no tener que esperar a que acabe apt
+  preguntar_nombre_equipo
+  elegir_opciones "¿Qué aplicaciones y paquetes quieres instalar?" APLICACIONES SEL_APLICACIONES
+  elegir_opciones "¿Qué cambios de configuración quieres aplicar?" TAREAS SEL_TAREAS
+
+  PAQUETES=()
+  for t in "${APLICACIONES[@]}"; do
+    [[ "$t" == pkg:* ]] && seleccionada "$t" && PAQUETES+=("${t#pkg:}")
+  done
   confirmar
 
-  si_marcada nombre      configurar_nombre_equipo
+  actualizar_lista_paquetes
+  configurar_nombre_equipo
   si_marcada actualizar  actualizar_sistema
   instalar_paquetes
   instalar_aplicaciones_externas
-  si_marcada ssh        activar_ssh
-  si_marcada cortafuegos configurar_cortafuegos
   si_marcada flatpak     configurar_flatpak
+  si_marcada ssh         activar_ssh
+  si_marcada cortafuegos configurar_cortafuegos
   si_marcada gnome       configurar_gnome
+  si_marcada dock        configurar_dock       # después de instalar: fija lo que exista
+  si_marcada terminal    configurar_terminal
   si_marcada prompt      prompt_root_rojo
   return 0
 }
@@ -502,7 +658,7 @@ principal() {
 main() {
   comprobar_root
   comprobar_ubuntu
-  actualizar_lista_paquetes
+  detectar_usuario_escritorio
   principal
   info "¡Terminado!"
   if seleccionada reiniciar; then
