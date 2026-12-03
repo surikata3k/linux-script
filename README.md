@@ -1,6 +1,9 @@
 # linux-script
 
-Script de configuración inicial para Debian que se descarga y ejecuta con un solo comando.
+Scripts de configuración inicial que se descargan y ejecutan con un solo comando:
+
+- `install.sh`: Debian (servidor).
+- `ubuntu-desktop.sh`: Ubuntu Desktop recién instalado (ver [Ubuntu Desktop](#ubuntu-desktop)).
 
 ## Qué hace
 
