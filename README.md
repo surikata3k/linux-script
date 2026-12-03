@@ -92,12 +92,15 @@ Al empezar hace todas las preguntas y después trabaja solo:
 3. **Cambios de configuración**:
    - Actualizar el sistema (`apt full-upgrade` y `autoremove`).
    - Activar el servicio SSH y el cortafuegos `ufw` (permitiendo SSH).
-   - Ajustes de GNOME: tema oscuro, porcentaje de batería, día de la semana en el reloj y
-     ventanas nuevas centradas.
-   - Dock: en la parte inferior, fija la terminal, VS Code y Brave, quita Firefox, App Center y
-     Ayuda, y pone el botón de mostrar aplicaciones al principio (a la izquierda); al hacer clic en
-     un icono se minimiza la ventana.
-   - Tema **Dracula** en la terminal (Ptyxis en Ubuntu 25.10+, gnome-terminal en 24.04).
+   - Ajustes de GNOME: tema oscuro, color de acento **teal** (en las aplicaciones GTK3 e iconos
+     se usa la variante de Yaru más parecida, `prussiangreen`, si existe), fondo de pantalla de
+     color sólido menta (`#98D8C8`; se puede cambiar con `sudo COLOR_FONDO="#8FD3C1" bash`),
+     porcentaje de batería, día de la semana en el reloj y ventanas nuevas centradas.
+   - Dock: en la parte inferior con iconos de 26 px, fija la terminal, VS Code y Brave (de apt o
+     snap), quita Firefox, App Center y Ayuda, y pone el botón de mostrar aplicaciones al
+     principio (a la izquierda); al hacer clic en un icono se minimiza la ventana.
+   - Terminal: tema **Dracula** y fuente monoespaciada del sistema de tamaño 12 (Ptyxis en
+     Ubuntu 25.10+, gnome-terminal en 24.04).
    - Prompt de `root` en rojo.
    - Reiniciar al terminar (no marcado por defecto).
 

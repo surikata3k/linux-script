@@ -290,18 +290,43 @@ aviso_sin_sesion() {
 }
 
 # ---------- Ajustes generales de GNOME ----------
+COLOR_ACENTO="teal"
+YARU_ACENTO="prussiangreen"   # variante de Yaru más parecida a teal (no existe Yaru-teal)
+COLOR_FONDO="${COLOR_FONDO:-#98D8C8}"   # fondo de pantalla: color sólido tipo menta
+DIR_TEMAS="/usr/share/themes"
+DIR_ICONOS="/usr/share/icons"
 AJUSTES_GNOME=(
   "/org/gnome/desktop/interface/|color-scheme|'prefer-dark'|Tema oscuro"
-  "/org/gnome/desktop/interface/|gtk-theme|'Yaru-dark'|Tema oscuro en las aplicaciones GTK3"
+  "/org/gnome/desktop/interface/|accent-color|'$COLOR_ACENTO'|Color de acento $COLOR_ACENTO"
   "/org/gnome/desktop/interface/|show-battery-percentage|true|Porcentaje de batería en la barra superior"
   "/org/gnome/desktop/interface/|clock-show-weekday|true|Día de la semana en el reloj"
   "/org/gnome/mutter/|center-new-windows|true|Abrir las ventanas nuevas centradas"
+  "/org/gnome/desktop/background/|picture-uri|''|Fondo de pantalla sin imagen"
+  "/org/gnome/desktop/background/|picture-uri-dark|''|Fondo de pantalla sin imagen (tema oscuro)"
+  "/org/gnome/desktop/background/|picture-options|'none'|Fondo de pantalla sin imagen"
+  "/org/gnome/desktop/background/|color-shading-type|'solid'|Fondo de pantalla de color sólido"
+  "/org/gnome/desktop/background/|primary-color|'$COLOR_FONDO'|Color del fondo de pantalla (menta)"
 )
 
+ajustes_tema_yaru() {   # tema GTK3 e iconos de Yaru con el color de acento, si existen
+  local i="/org/gnome/desktop/interface/"
+  if [ -d "$DIR_TEMAS/Yaru-$YARU_ACENTO-dark" ]; then
+    echo "$i|gtk-theme|'Yaru-$YARU_ACENTO-dark'|Tema oscuro con acento $COLOR_ACENTO en las aplicaciones GTK3"
+  else
+    echo "$i|gtk-theme|'Yaru-dark'|Tema oscuro en las aplicaciones GTK3"
+  fi
+  if [ -d "$DIR_ICONOS/Yaru-$YARU_ACENTO" ]; then
+    echo "$i|icon-theme|'Yaru-$YARU_ACENTO'|Iconos con acento $COLOR_ACENTO"
+  fi
+}
+
 configurar_gnome() {
+  local ajustes=()
   info "Aplicando los ajustes generales de GNOME..."
-  escribir_ajustes_sistema 50-linux-script-gnome "${AJUSTES_GNOME[@]}"
-  aplicar_ajustes_usuario "${AJUSTES_GNOME[@]}"
+  mapfile -t ajustes < <(ajustes_tema_yaru)
+  ajustes=("${AJUSTES_GNOME[@]}" "${ajustes[@]}")
+  escribir_ajustes_sistema 50-linux-script-gnome "${ajustes[@]}"
+  aplicar_ajustes_usuario "${ajustes[@]}"
   aviso_sin_sesion
 }
 
@@ -312,19 +337,28 @@ AJUSTES_DOCK=(
   "$RUTA_DOCK|show-apps-at-top|true|Botón de mostrar aplicaciones al principio del dock (a la izquierda)"
   "$RUTA_DOCK|show-apps-always-in-the-edge|true|Botón de mostrar aplicaciones siempre en el extremo"
   "$RUTA_DOCK|click-action|'minimize'|Minimizar al hacer clic en el icono del dock"
+  "$RUTA_DOCK|dash-max-icon-size|26|Iconos del dock de 26 px"
 )
 # Aplicaciones que se quitan del dock: Firefox, App Center y Ayuda
 DOCK_QUITAR='^(firefox|snap-store|org\.gnome\.Yelp|yelp)'
 DIR_APLICACIONES="/usr/share/applications"
+DIR_APLICACIONES_SNAP="/var/lib/snapd/desktop/applications"
 
-aplicaciones_a_fijar() {   # terminal, VS Code y Brave (solo si están instaladas)
+existe_aplicacion() {   # ¿existe el .desktop (de apt o de snap)?
+  [ -f "$DIR_APLICACIONES/$1" ] || [ -f "$DIR_APLICACIONES_SNAP/$1" ]
+}
+
+primera_aplicacion() {   # escribe el primer .desktop que exista de los indicados
   local d
-  for d in org.gnome.Ptyxis.desktop org.gnome.Terminal.desktop org.gnome.Console.desktop; do
-    if [ -f "$DIR_APLICACIONES/$d" ]; then echo "$d"; break; fi
+  for d in "$@"; do
+    if existe_aplicacion "$d"; then echo "$d"; return; fi
   done
-  for d in code.desktop brave-browser.desktop; do
-    if [ -f "$DIR_APLICACIONES/$d" ]; then echo "$d"; fi
-  done
+}
+
+aplicaciones_a_fijar() {   # terminal, VS Code y Brave (solo si están instaladas, de apt o snap)
+  primera_aplicacion org.gnome.Ptyxis.desktop org.gnome.Terminal.desktop org.gnome.Console.desktop
+  primera_aplicacion code.desktop code_code.desktop
+  primera_aplicacion brave-browser.desktop brave_brave.desktop
 }
 
 # nuevos_favoritos "['a.desktop', 'b.desktop']" -> lista sin las que se quitan y con las nuevas
@@ -362,10 +396,27 @@ configurar_dock() {
 PTYXIS_PERFIL="4c696e7578736372697074447261636c"   # perfil propio si el usuario no tiene ninguno
 GTERM_PERFIL="b1dcc9dd-5262-4d8d-a863-c897e6d979b9" # perfil por defecto de gnome-terminal
 DRACULA_PALETA="['#21222C', '#FF5555', '#50FA7B', '#F1FA8C', '#BD93F9', '#FF79C6', '#8BE9FD', '#F8F8F2', '#6272A4', '#FF6E6E', '#69FF94', '#FFFFA5', '#D6ACFF', '#FF92DF', '#A4FFFF', '#FFFFFF']"
+TAMANO_FUENTE_TERMINAL=12
+
+fuente_terminal() {   # fuente monoespaciada del sistema (p. ej. "Ubuntu Sans Mono") con el tamaño elegido
+  local f
+  f=$(XDG_CURRENT_DESKTOP=ubuntu:GNOME GSETTINGS_BACKEND=memory \
+      gsettings get org.gnome.desktop.interface monospace-font-name 2>/dev/null || true)
+  f=$(sed -E "s/^'(.*)'\$/\\1/; s/ +[0-9.]+\$//" <<< "$f")
+  echo "${f:-Monospace} $TAMANO_FUENTE_TERMINAL"
+}
+
+ajustes_fuente_ptyxis() {   # en Ptyxis la fuente es común a todos los perfiles
+  printf '%s\n' \
+    "/org/gnome/Ptyxis/|use-system-font|false|Ptyxis: fuente propia" \
+    "/org/gnome/Ptyxis/|font-name|'$(fuente_terminal)'|Ptyxis: fuente de tamaño $TAMANO_FUENTE_TERMINAL"
+}
 
 ajustes_gnome_terminal() {   # $1 = UUID del perfil de gnome-terminal
   local r="/org/gnome/terminal/legacy/profiles:/:$1/"
   printf '%s\n' \
+    "$r|use-system-font|false|gnome-terminal: fuente propia" \
+    "$r|font|'$(fuente_terminal)'|gnome-terminal: fuente de tamaño $TAMANO_FUENTE_TERMINAL" \
     "$r|use-theme-colors|false|gnome-terminal: no usar los colores del tema" \
     "$r|background-color|'#282A36'|gnome-terminal: fondo Dracula" \
     "$r|foreground-color|'#F8F8F2'|gnome-terminal: texto Dracula" \
@@ -384,10 +435,12 @@ uuid_usuario() {   # uuid_usuario CLAVE_DCONF -> valor sin comillas (vacío si n
 }
 
 configurar_terminal() {
-  local ajustes=() uuid
-  info "Poniendo el tema Dracula en la terminal..."
+  local ajustes=() fuente=() uuid
+  info "Poniendo el tema Dracula y la fuente de tamaño $TAMANO_FUENTE_TERMINAL en la terminal..."
+  mapfile -t fuente < <(ajustes_fuente_ptyxis)
   mapfile -t ajustes < <(ajustes_gnome_terminal "$GTERM_PERFIL")
   ajustes+=(
+    "${fuente[@]}"
     "/org/gnome/Ptyxis/|profile-uuids|['$PTYXIS_PERFIL']|Ptyxis: perfil por defecto"
     "/org/gnome/Ptyxis/|default-profile-uuid|'$PTYXIS_PERFIL'|Ptyxis: perfil por defecto"
     "/org/gnome/Ptyxis/Profiles/$PTYXIS_PERFIL/|palette|'dracula'|Ptyxis: paleta Dracula"
@@ -407,7 +460,7 @@ configurar_terminal() {
         "/org/gnome/Ptyxis/|default-profile-uuid|'$uuid'|Ptyxis: perfil por defecto"
       )
     fi
-    ajustes+=("/org/gnome/Ptyxis/Profiles/$uuid/|palette|'dracula'|Ptyxis: paleta Dracula")
+    ajustes+=("${fuente[@]}" "/org/gnome/Ptyxis/Profiles/$uuid/|palette|'dracula'|Ptyxis: paleta Dracula")
     aplicar_ajustes_usuario "${ajustes[@]}"
   fi
   aviso_sin_sesion
@@ -536,9 +589,9 @@ descripcion() {
     actualizar)   echo "Actualizar el sistema (apt full-upgrade y autoremove)" ;;
     ssh)          echo "Activar y arrancar el servicio SSH" ;;
     cortafuegos)  echo "Activar el cortafuegos ufw (permitiendo SSH si está instalado)" ;;
-    gnome)        echo "Ajustes de GNOME: tema oscuro, % de batería, día de la semana, ventanas centradas" ;;
-    dock)         echo "Dock: abajo, fijar terminal/VS Code/Brave, quitar Firefox/App Center/Ayuda, botón de aplicaciones a la izquierda" ;;
-    terminal)     echo "Tema Dracula en la terminal (Ptyxis y gnome-terminal)" ;;
+    gnome)        echo "Ajustes de GNOME: tema oscuro, acento $COLOR_ACENTO, fondo menta, % de batería, día de la semana, ventanas centradas" ;;
+    dock)         echo "Dock: abajo, iconos de 26 px, fijar terminal/VS Code/Brave, quitar Firefox/App Center/Ayuda, botón de aplicaciones a la izquierda" ;;
+    terminal)     echo "Terminal: tema Dracula y fuente de tamaño $TAMANO_FUENTE_TERMINAL (Ptyxis y gnome-terminal)" ;;
     prompt)       echo "Poner el prompt de root en rojo" ;;
     reiniciar)    echo "Reiniciar el equipo al terminar" ;;
   esac
