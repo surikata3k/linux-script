@@ -95,7 +95,7 @@ Al empezar hace todas las preguntas y después trabaja solo:
    - Ajustes de GNOME: tema oscuro, porcentaje de batería, día de la semana en el reloj y
      ventanas nuevas centradas.
    - Dock: en la parte inferior, fija la terminal, VS Code y Brave, quita Firefox, App Center y
-     Ayuda, y deja el botón de mostrar aplicaciones al final (a la derecha); al hacer clic en
+     Ayuda, y pone el botón de mostrar aplicaciones al principio (a la izquierda); al hacer clic en
      un icono se minimiza la ventana.
    - Tema **Dracula** en la terminal (Ptyxis en Ubuntu 25.10+, gnome-terminal en 24.04).
    - Prompt de `root` en rojo.

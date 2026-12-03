@@ -309,7 +309,7 @@ configurar_gnome() {
 RUTA_DOCK="/org/gnome/shell/extensions/dash-to-dock/"
 AJUSTES_DOCK=(
   "$RUTA_DOCK|dock-position|'BOTTOM'|Dock en la parte inferior"
-  "$RUTA_DOCK|show-apps-at-top|false|Botón de mostrar aplicaciones al final del dock (a la derecha)"
+  "$RUTA_DOCK|show-apps-at-top|true|Botón de mostrar aplicaciones al principio del dock (a la izquierda)"
   "$RUTA_DOCK|show-apps-always-in-the-edge|true|Botón de mostrar aplicaciones siempre en el extremo"
   "$RUTA_DOCK|click-action|'minimize'|Minimizar al hacer clic en el icono del dock"
 )
@@ -537,7 +537,7 @@ descripcion() {
     ssh)          echo "Activar y arrancar el servicio SSH" ;;
     cortafuegos)  echo "Activar el cortafuegos ufw (permitiendo SSH si está instalado)" ;;
     gnome)        echo "Ajustes de GNOME: tema oscuro, % de batería, día de la semana, ventanas centradas" ;;
-    dock)         echo "Dock: abajo, fijar terminal/VS Code/Brave, quitar Firefox/App Center/Ayuda, botón de aplicaciones a la derecha" ;;
+    dock)         echo "Dock: abajo, fijar terminal/VS Code/Brave, quitar Firefox/App Center/Ayuda, botón de aplicaciones a la izquierda" ;;
     terminal)     echo "Tema Dracula en la terminal (Ptyxis y gnome-terminal)" ;;
     prompt)       echo "Poner el prompt de root en rojo" ;;
     reiniciar)    echo "Reiniciar el equipo al terminar" ;;
