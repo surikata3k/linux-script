@@ -68,35 +68,31 @@ Al terminar, abre una nueva sesión de root (o ejecuta `source /root/.bashrc`) p
 - Para añadir o quitar paquetes o tareas, edita las listas `TAREAS` y `SELECCION` (sección «Menú de selección») de `install.sh`; un paquete se añade como `pkg:nombre`.
 - Para añadir otras tareas, crea una función y llámala desde `principal()`.
 
-## Ubuntu Desktop
+---
 
-`ubuntu-desktop.sh` funciona igual que `install.sh` (menú con los cambios, resumen y
-confirmación), pero con tareas pensadas para un Ubuntu Desktop recién instalado:
+## Ubuntu Desktop (`ubuntu-setup.sh`)
 
-- Pregunta el nombre del equipo y lo añade a `/etc/hosts` como `nombre.home.arpa`.
-- Actualiza el sistema (`apt full-upgrade` y `autoremove`).
-- Instala `openssh-server`, `curl`, `git`, `vim`, `htop`, `build-essential`, `gnome-tweaks` y
-  `gnome-shell-extension-manager` (cada paquete se puede elegir por separado).
-- Instala Visual Studio Code y el navegador Brave desde sus repositorios apt oficiales
-  (Microsoft y Brave), así que se actualizan con el resto del sistema (`apt upgrade`).
-- Activa y arranca el servicio SSH.
-- Activa el cortafuegos `ufw`, permitiendo SSH si está instalado.
-- Instala Flatpak y añade el repositorio Flathub.
-- Ajustes de GNOME: tema oscuro, porcentaje de batería, día de la semana en el reloj, ventanas
-  nuevas centradas, dock en la parte inferior y minimizar al hacer clic en el dock. Se escriben
-  en `/usr/share/glib-2.0/schemas/99_linux-script.gschema.override`, así que cambian los valores
-  **por defecto** para todos los usuarios (también los que se creen después) sin necesidad de
-  tener la sesión abierta. Si un usuario ya había cambiado un ajuste, se respeta su valor.
-  Se ven al cerrar e iniciar sesión.
-- Pone el prompt de `root` en rojo.
-- Reinicia el equipo al terminar (no marcado por defecto).
+Script pensado para una instalación limpia de **Ubuntu 26.04 Desktop** (sin drivers NVIDIA).
 
-Uso (Ubuntu ya trae `sudo` y `wget`):
+### Qué configura
+
+- **Herramientas CLI:** `git`, `curl`, `tmux`, `htop`, `btop`.
+- **Aplicaciones de escritorio (repositorios APT oficiales):** Brave Browser (`brave-browser`) y Visual Studio Code (`code`).
+- **GNOME:**
+  - Modo oscuro (`prefer-dark`) y color de acento **Teal**.
+  - Dock en la parte inferior (`BOTTOM`) con tamaño de iconos `26`.
+  - Fondo de pantalla sólido color menta (`#98D8C8` por defecto).
+
+### Uso
+
+Ejecútalo desde una terminal dentro de tu sesión de escritorio (sin `sudo`; el script lo pedirá cuando haga falta):
 
 ```bash
-wget -qO- https://raw.githubusercontent.com/surikata3k/linux-script/main/ubuntu-desktop.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/surikata3k/linux-script/main/ubuntu-setup.sh | bash
 ```
 
-Para personalizarlo, edita las listas `TAREAS` y `SELECCION` (paquetes como `pkg:nombre`) y la
-lista `AJUSTES_GNOME` (`esquema|clave|valor|descripción`). Para saber qué clave corresponde a
-una opción del escritorio, ejecuta `dconf watch /` y cámbiala desde la configuración de GNOME.
+Para usar otro tono de menta sin editar el archivo:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/surikata3k/linux-script/main/ubuntu-setup.sh | MINT_COLOR="#8FD3C1" bash
+```
