@@ -1,0 +1,28 @@
+name: Publicar versión
+
+# Al subir una etiqueta vX.Y.Z se crea una versión (release) en GitHub con los scripts
+# adjuntos. Así se pueden descargar desde
+#   https://github.com/surikata3k/linux-script/releases/latest/download/<script>   (la última)
+#   https://github.com/surikata3k/linux-script/releases/download/vX.Y.Z/<script>   (una concreta)
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Los scripts generados están al día con src/
+        run: bash build.sh --comprobar
+
+      - name: Crear la versión con los scripts adjuntos
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" install.sh ubuntu-desktop.sh \
+            --title "$GITHUB_REF_NAME" --generate-notes

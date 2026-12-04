@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  revision:
+    name: Revisión (build, sintaxis y shellcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Los scripts generados están al día con src/
+        run: bash build.sh --comprobar
+
+      - name: Sintaxis
+        run: for f in *.sh src/*.sh tests/*.sh; do bash -n "$f"; done
+
+      - name: Shellcheck
+        run: shellcheck -x install.sh ubuntu-desktop.sh build.sh tests/*.sh
+
+  pruebas:
+    name: Pruebas (${{ matrix.imagen }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        imagen: ["ubuntu:24.04", "ubuntu:26.04"]
+    container: ${{ matrix.imagen }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dependencias de las pruebas
+        run: |
+          apt-get update
+          # Los nombres de algunos paquetes cambian entre versiones: se instalan los que existan
+          paquetes="ca-certificates wget gpg gpgv bsdutils dconf-cli dconf-gsettings-backend libglib2.0-bin
+                    gsettings-desktop-schemas gnome-shell-common ubuntu-settings gnome-terminal-data ptyxis
+                    gnome-shell-extension-ubuntu-dock gnome-shell-ubuntu-extensions"
+          disponibles=$(for p in $paquetes; do apt-cache show "$p" >/dev/null 2>&1 && echo "$p"; done)
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $disponibles
+
+      - name: Pruebas
+        run: bash tests/run.sh
+        env:
+          TESTS_ESTRICTOS: "1"
+
+  completo:
+    name: Ejecución completa (${{ matrix.script }} en ${{ matrix.imagen }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { imagen: "ubuntu:24.04", script: ubuntu-desktop.sh }
+          - { imagen: "ubuntu:26.04", script: ubuntu-desktop.sh }
+          - { imagen: "debian:13",    script: install.sh }
+    container: ${{ matrix.imagen }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Sin terminal el script aplica las opciones marcadas por defecto. En un contenedor no
+      # hay systemd ni sesión gráfica: SSH y ufw solo avisan, y los ajustes del escritorio se
+      # guardan como valores por defecto.
+      - name: Ejecutar ${{ matrix.script }} sin terminal
+        run: bash ${{ matrix.script }} < /dev/null
+
+      - name: Comprobar el resultado (Ubuntu Desktop)
+        if: matrix.script == 'ubuntu-desktop.sh'
+        run: |
+          dpkg -s openssh-server git code brave-browser flatpak >/dev/null
+          test -f /etc/apt/sources.list.d/vscode.sources
+          test -f /etc/apt/sources.list.d/brave-browser-release.sources
+          test -f /etc/dconf/db/local
+          grep -qx 'system-db:local' /etc/dconf/profile/user
+          grep -q "dock-position='BOTTOM'" /etc/dconf/db/local.d/50-linux-script-dock
+          grep -q 'linux-script: prompt root rojo' /root/.bashrc
+          ls /var/log/linux-script/ubuntu-desktop-*.log
+
+      - name: Comprobar el resultado (Debian)
+        if: matrix.script == 'install.sh'
+        run: |
+          dpkg -s openssh-server curl sudo git >/dev/null
+          grep -qxF 'IP: \4' /etc/issue
+          grep -q 'nohook resolv.conf' /etc/dhcpcd.conf
+          grep -q 'linux-script: prompt root rojo' /root/.bashrc
+          ls /var/log/linux-script/install-*.log

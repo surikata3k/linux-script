@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 #
+# FICHERO GENERADO por build.sh a partir de src/install.sh y src/comun.sh.
+# No lo edites aquí: edita src/ y ejecuta ./build.sh.
+#
 # install.sh — Configuración inicial de Debian (openssh-server, curl, sudo, git,
 #              nombre del equipo, usuario en sudo, red, DNS, GRUB, IP en /etc/issue
 #              y prompt de root en rojo)
@@ -11,6 +14,11 @@
 #   wget -qO- https://raw.githubusercontent.com/surikata3k/linux-script/main/install.sh | bash        (como root: su -)
 #
 set -Eeuo pipefail
+
+# shellcheck shell=bash
+# ======================================================================
+# Código común (src/comun.sh): build.sh lo incluye en cada script.
+# ======================================================================
 
 # ---------- Colores y mensajes ----------
 if [ -t 1 ]; then
@@ -24,32 +32,45 @@ error() { echo -e "${ROJO}[ERROR]${NC} $*" >&2; }
 
 trap 'error "Fallo en la línea $LINENO. Abortando."' ERR
 
+SELLO=$(date +%Y%m%d-%H%M%S)
+
 # ---------- Comprobaciones previas ----------
 comprobar_root() {
   if [ "$(id -u)" -ne 0 ]; then
-    error "Este script debe ejecutarse como root (usa su - o sudo)."
+    error "Este script debe ejecutarse como root (usa sudo o su -)."
     exit 1
   fi
-}
-
-comprobar_debian() {
-  if [ ! -f /etc/debian_version ]; then
-    error "Este script solo está pensado para Debian o derivadas."
-    exit 1
-  fi
-  # shellcheck disable=SC1091
-  . /etc/os-release
-  info "Sistema detectado: ${PRETTY_NAME:-Debian $(cat /etc/debian_version)}"
 }
 
 # ¿Hay una terminal para preguntar? Se usa /dev/tty porque, al ejecutar con
 # "wget ... | bash", la entrada estándar es el propio script.
 hay_tty() { { : </dev/tty; } 2>/dev/null; }
 
-# ---------- Tareas ----------
+hay_systemd() { command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; }
+
+# ---------- Registro de la ejecución ----------
+# Desde que se llama, todo lo que se muestra se guarda también (sin colores) en
+# /var/log/linux-script/. Se llama después de las preguntas para que el registro
+# no desordene lo que se escribe en la terminal mientras se responde.
+DIR_REGISTRO="/var/log/linux-script"
+FICHERO_REGISTRO=""
+iniciar_registro() {   # iniciar_registro NOMBRE_DEL_SCRIPT
+  mkdir -p "$DIR_REGISTRO"
+  chmod 700 "$DIR_REGISTRO"
+  FICHERO_REGISTRO="$DIR_REGISTRO/$1-$SELLO.log"
+  : > "$FICHERO_REGISTRO"
+  chmod 600 "$FICHERO_REGISTRO"
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;]*m//g' >> "$FICHERO_REGISTRO")) 2>&1
+  info "Registro de esta ejecución: $FICHERO_REGISTRO"
+}
+
+# ---------- Paquetes (apt) ----------
+export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a   # needrestart: reiniciar los servicios sin preguntar
+APT_OPCIONES=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+
 actualizar_lista_paquetes() {
   info "Actualizando la lista de paquetes (apt update)..."
-  export DEBIAN_FRONTEND=noninteractive
   apt-get update -y
 }
 
@@ -57,15 +78,24 @@ PAQUETES=()   # se rellena según lo elegido en el menú
 instalar_paquetes() {
   [ "${#PAQUETES[@]}" -gt 0 ] || return 0
   info "Instalando: ${PAQUETES[*]}"
-  apt-get install -y "${PAQUETES[@]}"
+  apt-get "${APT_OPCIONES[@]}" install "${PAQUETES[@]}"
 }
 
+# ---------- Copias de seguridad ----------
+copia_seguridad() {   # copia el fichero (si existe) a fichero.bak-FECHA y muestra la ruta
+  local f="$1" copia="$1.bak-$SELLO"
+  [ -e "$f" ] || return 0
+  cp -aL "$f" "$copia"
+  info "Copia de seguridad: $copia"
+}
+
+# ---------- SSH ----------
 activar_ssh() {
   if ! dpkg -s openssh-server >/dev/null 2>&1; then
     aviso "openssh-server no está instalado; no se puede activar el servicio SSH."
     return 0
   fi
-  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  if hay_systemd; then
     info "Activando el servicio SSH..."
     systemctl enable --now ssh
   else
@@ -73,8 +103,75 @@ activar_ssh() {
   fi
 }
 
+# ---------- Nombre del equipo ----------
+DOMINIO_LOCAL="home.arpa"
+FICHERO_HOSTS="/etc/hosts"
+FICHERO_HOSTNAME="/etc/hostname"
+NOMBRE_EQUIPO=""
+
+nombre_valido() {
+  # RFC 1123: letras, números y guiones; 1-63 caracteres; sin guion al principio ni al final
+  [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
+}
+
+preguntar_nombre_equipo() {
+  local actual respuesta
+  actual=$(hostname -s 2>/dev/null || cat "$FICHERO_HOSTNAME")
+
+  if ! hay_tty; then
+    NOMBRE_EQUIPO="$actual"
+    aviso "Sin terminal interactiva: se mantiene el nombre del equipo '$NOMBRE_EQUIPO'."
+    return
+  fi
+
+  while true; do
+    printf '\n¿Nombre del equipo? [%s] (Intro para mantenerlo): ' "$actual" >/dev/tty
+    IFS= read -r respuesta </dev/tty || respuesta=""
+    respuesta="${respuesta:-$actual}"
+    respuesta="${respuesta,,}"   # a minúsculas
+    if nombre_valido "$respuesta"; then
+      NOMBRE_EQUIPO="$respuesta"
+      return
+    fi
+    error "Nombre no válido: usa solo letras, números y guiones (máx. 63, sin guion al principio ni al final)."
+  done
+}
+
+configurar_nombre_equipo() {
+  local fqdn="${NOMBRE_EQUIPO}.${DOMINIO_LOCAL}"
+  local linea="127.0.1.1	${fqdn} ${NOMBRE_EQUIPO}"
+
+  # /etc/hosts: sustituye la línea 127.0.1.1 (la que usan Debian y Ubuntu para el nombre del
+  # equipo) y la coloca justo después de la de 127.0.0.1; si no existe ésta, la añade al final.
+  info "Actualizando $FICHERO_HOSTS: $fqdn"
+  touch "$FICHERO_HOSTS"
+  awk -v linea="$linea" '
+    $1 == "127.0.1.1" { next }
+    { print }
+    !hecho && $1 == "127.0.0.1" { print linea; hecho = 1 }
+    END { if (!hecho) print linea }
+  ' "$FICHERO_HOSTS" > "$FICHERO_HOSTS.tmp"
+  cat "$FICHERO_HOSTS.tmp" > "$FICHERO_HOSTS"   # conserva permisos y propietario
+  rm -f "$FICHERO_HOSTS.tmp"
+
+  if [ "$(hostname -s 2>/dev/null)" = "$NOMBRE_EQUIPO" ]; then
+    info "El nombre del equipo ya es '$NOMBRE_EQUIPO'."
+    return
+  fi
+
+  info "Cambiando el nombre del equipo a '$NOMBRE_EQUIPO'..."
+  if command -v hostnamectl >/dev/null 2>&1 && hay_systemd; then
+    hostnamectl set-hostname "$NOMBRE_EQUIPO"
+  else
+    echo "$NOMBRE_EQUIPO" > "$FICHERO_HOSTNAME"
+    hostname "$NOMBRE_EQUIPO"
+  fi
+}
+
+# ---------- Prompt de root en rojo ----------
+FICHERO_BASHRC_ROOT="/root/.bashrc"
 prompt_root_rojo() {
-  local bashrc=/root/.bashrc
+  local bashrc="$FICHERO_BASHRC_ROOT"
   local inicio='# >>> linux-script: prompt root rojo >>>'
   local fin='# <<< linux-script: prompt root rojo <<<'
 
@@ -90,6 +187,116 @@ ${fin}
 EOF
 }
 
+# ---------- Reinicio ----------
+reiniciar_equipo() {
+  local i
+  aviso "El equipo se reiniciará en 5 segundos (Ctrl+C para cancelar)..."
+  for i in 5 4 3 2 1; do printf '%s ' "$i"; sleep 1; done
+  echo
+  if hay_systemd; then
+    systemctl reboot
+  else
+    reboot
+  fi
+}
+
+# ---------- Menús de selección ----------
+# Cada script define sus listas de opciones (identificadores) y, en paralelo, si cada
+# opción está marcada (1) o no (0), y las registra en LISTAS_MENU como "LISTA:SELECCION".
+# También define descripcion(), que da el texto de cada identificador.
+LISTAS_MENU=()
+
+_buscar_opcion() {   # _buscar_opcion LISTA SELECCION ID [VALOR]: 0/1 = marcada o no, 2 = no está
+  local -n _lista="$1" _sel="$2"
+  local i
+  for i in "${!_lista[@]}"; do
+    if [ "${_lista[$i]}" = "$3" ]; then
+      [ -n "${4:-}" ] && _sel[i]="$4"
+      [ "${_sel[$i]}" = 1 ]
+      return
+    fi
+  done
+  return 2
+}
+
+seleccionada() {   # ¿está marcada la opción con este identificador (en cualquier menú)?
+  local par r
+  for par in "${LISTAS_MENU[@]}"; do
+    _buscar_opcion "${par%%:*}" "${par#*:}" "$1" && r=0 || r=$?
+    [ "$r" -ne 2 ] && return "$r"
+  done
+  return 1
+}
+
+marcar_opcion() {   # marcar_opcion ID 0|1
+  local par
+  for par in "${LISTAS_MENU[@]}"; do
+    _buscar_opcion "${par%%:*}" "${par#*:}" "$1" "$2" || true
+  done
+}
+
+# elegir_opciones "Título" LISTA SELECCION
+elegir_opciones() {
+  local titulo="$1" respuesta n i marca
+  local -n lista="$2" sel="$3"
+  hay_tty || return 0
+  while true; do
+    {
+      echo
+      echo "$titulo"
+      for i in "${!lista[@]}"; do
+        if [ "${sel[$i]}" = 1 ]; then marca="[x]"; else marca="[ ]"; fi
+        printf '  %2d) %s %s\n' "$((i + 1))" "$marca" "$(descripcion "${lista[$i]}")"
+      done
+      echo
+      echo "Escribe los números para marcar/desmarcar (p. ej.: 2 5), \"t\" = todos, \"n\" = ninguno,"
+      echo "Intro = continuar, \"q\" = salir sin hacer nada."
+      printf '> '
+    } >/dev/tty
+    IFS= read -r respuesta </dev/tty || respuesta=""
+    case "$respuesta" in
+      "")      return ;;
+      q|Q)     info "Saliendo sin hacer cambios."; exit 0 ;;
+      t|T)     for i in "${!sel[@]}"; do sel[i]=1; done ;;
+      n|N)     for i in "${!sel[@]}"; do sel[i]=0; done ;;
+      *)       for n in ${respuesta//,/ }; do
+                 if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le "${#lista[@]}" ]; then
+                   i=$((n - 1)); sel[i]=$((1 - sel[i]))
+                 else
+                   error "Opción no válida: $n"
+                 fi
+               done ;;
+    esac
+  done
+}
+
+preguntar_continuar() {   # pregunta [S/n]; sale del script si la respuesta es no
+  local respuesta
+  printf '¿Continuar? [S/n]: ' >/dev/tty
+  IFS= read -r respuesta </dev/tty || respuesta=""
+  case "$respuesta" in
+    ""|s|S|si|SI|sí|Sí|y|Y) return 0 ;;
+    *) info "Cancelado. No se ha hecho ningún cambio."; exit 0 ;;
+  esac
+}
+
+# Ejecuta la función $2 si la opción $1 está marcada. Se usa "if" y no "&&"
+# para que "set -e" siga deteniendo el script si la función falla.
+si_marcada() {
+  if seleccionada "$1"; then "$2"; fi
+}
+
+comprobar_debian() {
+  if [ ! -f /etc/debian_version ]; then
+    error "Este script solo está pensado para Debian o derivadas."
+    exit 1
+  fi
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  info "Sistema detectado: ${PRETTY_NAME:-Debian $(cat /etc/debian_version)}"
+}
+
+# ---------- Usuario en el grupo sudo ----------
 # Primer usuario real (que existe en el sistema) con carpeta en /home
 primer_usuario_home() {
   local dir usuario
@@ -159,80 +366,7 @@ anadir_usuario_sudo() {
   fi
 }
 
-# ---------- Nombre del equipo ----------
-DOMINIO_LOCAL="home.arpa"
-FICHERO_HOSTS="/etc/hosts"
-FICHERO_HOSTNAME="/etc/hostname"
-NOMBRE_EQUIPO=""
-
-nombre_valido() {
-  # RFC 1123: letras, números y guiones; 1-63 caracteres; sin guion al principio ni al final
-  [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
-}
-
-preguntar_nombre_equipo() {
-  local actual respuesta
-  actual=$(hostname -s 2>/dev/null || cat "$FICHERO_HOSTNAME")
-
-  if ! hay_tty; then
-    NOMBRE_EQUIPO="$actual"
-    aviso "Sin terminal interactiva: se mantiene el nombre del equipo '$NOMBRE_EQUIPO'."
-    return
-  fi
-
-  while true; do
-    printf '¿Nombre del equipo? [%s] (Intro para mantenerlo): ' "$actual" >/dev/tty
-    IFS= read -r respuesta </dev/tty || respuesta=""
-    respuesta="${respuesta:-$actual}"
-    respuesta="${respuesta,,}"   # a minúsculas
-    if nombre_valido "$respuesta"; then
-      NOMBRE_EQUIPO="$respuesta"
-      return
-    fi
-    error "Nombre no válido: usa solo letras, números y guiones (máx. 63, sin guion al principio ni al final)."
-  done
-}
-
-configurar_nombre_equipo() {
-  local fqdn="${NOMBRE_EQUIPO}.${DOMINIO_LOCAL}"
-  local linea="127.0.1.1	${fqdn} ${NOMBRE_EQUIPO}"
-
-  # /etc/hosts: sustituye la línea 127.0.1.1 (la que usa Debian para el nombre del equipo)
-  # y la coloca justo después de la de 127.0.0.1; si no existe ésta, la añade al final.
-  info "Actualizando $FICHERO_HOSTS: $fqdn"
-  touch "$FICHERO_HOSTS"
-  awk -v linea="$linea" '
-    $1 == "127.0.1.1" { next }
-    { print }
-    !hecho && $1 == "127.0.0.1" { print linea; hecho = 1 }
-    END { if (!hecho) print linea }
-  ' "$FICHERO_HOSTS" > "$FICHERO_HOSTS.tmp"
-  cat "$FICHERO_HOSTS.tmp" > "$FICHERO_HOSTS"   # conserva permisos y propietario
-  rm -f "$FICHERO_HOSTS.tmp"
-
-  if [ "$(hostname -s 2>/dev/null)" = "$NOMBRE_EQUIPO" ]; then
-    info "El nombre del equipo ya es '$NOMBRE_EQUIPO'."
-    return
-  fi
-
-  info "Cambiando el nombre del equipo a '$NOMBRE_EQUIPO'..."
-  if command -v hostnamectl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-    hostnamectl set-hostname "$NOMBRE_EQUIPO"
-  else
-    echo "$NOMBRE_EQUIPO" > "$FICHERO_HOSTNAME"
-    hostname "$NOMBRE_EQUIPO"
-  fi
-}
-
 # ---------- Utilidades de red ----------
-SELLO=$(date +%Y%m%d-%H%M%S)
-copia_seguridad() {   # copia el fichero (si existe) a fichero.bak-FECHA y muestra la ruta
-  local f="$1" copia="$1.bak-$SELLO"
-  [ -e "$f" ] || return 0
-  cp -aL "$f" "$copia"
-  info "Copia de seguridad: $copia"
-}
-
 ip_valida() {   # IPv4 a.b.c.d con cada número entre 0 y 255
   local IFS=. o
   [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
@@ -325,7 +459,7 @@ configurar_dns() {
 FICHERO_INTERFACES="/etc/network/interfaces"
 DIR_SYS_NET="/sys/class/net"
 INTERFACES=()
-declare -A RED_METODO=() RED_IP=() RED_GW=()   # metodo: dhcp | static | off
+declare -gA RED_METODO=() RED_IP=() RED_GW=()   # metodo: dhcp | static | off
 
 listar_interfaces() {   # interfaces físicas (con dispositivo); si no hay, todas menos lo
   local d n fisicas=() todas=()
@@ -425,15 +559,16 @@ resumen_red() {
 }
 
 configurar_red() {
-  local ifc
+  local ifc dir
   [ "${#INTERFACES[@]}" -gt 0 ] || return 0
   info "Escribiendo $FICHERO_INTERFACES..."
   copia_seguridad "$FICHERO_INTERFACES"
-  mkdir -p "$(dirname "$FICHERO_INTERFACES")"
+  dir=$(dirname "$FICHERO_INTERFACES")
+  mkdir -p "$dir"
   {
     echo "# Generado por linux-script ($SELLO)"
     echo
-    [ -d "$(dirname "$FICHERO_INTERFACES")/interfaces.d" ] && echo "source $(dirname "$FICHERO_INTERFACES")/interfaces.d/*" && echo
+    if [ -d "$dir/interfaces.d" ]; then echo "source $dir/interfaces.d/*"; echo; fi
     echo "auto lo"
     echo "iface lo inet loopback"
     for ifc in "${INTERFACES[@]}"; do
@@ -455,6 +590,16 @@ configurar_red() {
     done
   } > "$FICHERO_INTERFACES"
   aviso "La nueva configuración de red se aplicará al reiniciar el equipo."
+}
+
+# ¿Alguna interfaz usa DHCP (según lo elegido o, si no se configura la red, el fichero actual)?
+hay_dhcp() {
+  local ifc
+  if seleccionada red && [ "${#INTERFACES[@]}" -gt 0 ]; then
+    for ifc in "${INTERFACES[@]}"; do [ "${RED_METODO[$ifc]}" = dhcp ] && return 0; done
+    return 1
+  fi
+  [ -f "$FICHERO_INTERFACES" ] && grep -qE '^[[:space:]]*iface[[:space:]].*inet[[:space:]]+dhcp' "$FICHERO_INTERFACES"
 }
 
 # ---------- GRUB ----------
@@ -503,25 +648,14 @@ ip_en_issue() {
   rm -f "$FICHERO_ISSUE.tmp"
 }
 
-# ---------- Reinicio ----------
-reiniciar_equipo() {
-  local i
-  aviso "El equipo se reiniciará en 5 segundos (Ctrl+C para cancelar)..."
-  for i in 5 4 3 2 1; do printf '%s ' "$i"; sleep 1; done
-  echo
-  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-    systemctl reboot
-  else
-    reboot
-  fi
-}
-
 # ---------- Menú de selección ----------
-# Cada cambio tiene un identificador, una descripción y si está marcado (1) o no (0).
+# Un paquete de apt se añade como "pkg:nombre".
 TAREAS=(nombre pkg:openssh-server pkg:curl pkg:sudo pkg:git ssh usuario_sudo red dns_dhcp dns grub issue prompt reiniciar)
 SELECCION=(1   1                  1        1        1       1   1            1   1        1   1    1     1      0)
 # "reiniciar" va siempre al final y no está marcado por defecto.
-descripcion_tarea() {
+LISTAS_MENU=("TAREAS:SELECCION")
+
+descripcion() {
   case "$1" in
     nombre)       echo "Cambiar el nombre del equipo y añadirlo a /etc/hosts como nombre.${DOMINIO_LOCAL}" ;;
     pkg:*)        local p="${1#pkg:}"
@@ -539,57 +673,8 @@ descripcion_tarea() {
     reiniciar)    echo "Reiniciar el equipo al terminar" ;;
   esac
 }
-seleccionada() {   # ¿está marcada la tarea con este identificador?
-  local i
-  for i in "${!TAREAS[@]}"; do
-    [ "${TAREAS[$i]}" = "$1" ] && { [ "${SELECCION[$i]}" = 1 ]; return; }
-  done
-  return 1
-}
-
-mostrar_menu() {
-  local i marca
-  {
-    echo
-    echo "Cambios que puede hacer el script:"
-    for i in "${!TAREAS[@]}"; do
-      if [ "${SELECCION[$i]}" = 1 ]; then marca="[x]"; else marca="[ ]"; fi
-      printf '  %d) %s %s\n' "$((i + 1))" "$marca" "$(descripcion_tarea "${TAREAS[$i]}")"
-    done
-    echo
-    echo "Escribe los números para marcar/desmarcar (p. ej.: 2 5), \"t\" = todos, \"n\" = ninguno,"
-    echo "Intro = continuar, \"q\" = salir sin hacer nada."
-  } >/dev/tty
-}
-
-elegir_tareas() {
-  local respuesta n i
-  if ! hay_tty; then
-    aviso "Sin terminal interactiva: se aplicarán todos los cambios."
-    return
-  fi
-  while true; do
-    mostrar_menu
-    printf '> ' >/dev/tty
-    IFS= read -r respuesta </dev/tty || respuesta=""
-    case "$respuesta" in
-      "")      return ;;
-      q|Q)     info "Saliendo sin hacer cambios."; exit 0 ;;
-      t|T)     for i in "${!SELECCION[@]}"; do SELECCION[$i]=1; done ;;
-      n|N)     for i in "${!SELECCION[@]}"; do SELECCION[$i]=0; done ;;
-      *)       for n in ${respuesta//,/ }; do
-                 if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le "${#TAREAS[@]}" ]; then
-                   i=$((n - 1)); SELECCION[$i]=$((1 - SELECCION[$i]))
-                 else
-                   error "Opción no válida: $n"
-                 fi
-               done ;;
-    esac
-  done
-}
 
 confirmar() {
-  local respuesta
   hay_tty || return 0
   {
     echo
@@ -612,24 +697,17 @@ confirmar() {
       echo "  ! Aviso: alguna interfaz usa DHCP y no has marcado desactivar su DNS:"
       echo "    el cliente DHCP podría sobrescribir $FICHERO_RESOLV."
     fi
-    printf '¿Continuar? [S/n]: '
   } >/dev/tty
-  IFS= read -r respuesta </dev/tty || respuesta=""
-  case "$respuesta" in
-    ""|s|S|si|SI|sí|Sí|y|Y) return 0 ;;
-    *) info "Cancelado. No se ha hecho ningún cambio."; exit 0 ;;
-  esac
-}
-
-# Ejecuta la función $2 si la tarea $1 está marcada. Se usa "if" y no "&&"
-# para que "set -e" siga deteniendo el script si la función falla.
-si_marcada() {
-  if seleccionada "$1"; then "$2"; fi
+  preguntar_continuar
 }
 
 principal() {
   local t
-  elegir_tareas
+  if hay_tty; then
+    elegir_opciones "Cambios que puede hacer el script:" TAREAS SELECCION
+  else
+    aviso "Sin terminal interactiva: se aplicarán todos los cambios."
+  fi
 
   PAQUETES=()
   for t in "${TAREAS[@]}"; do
@@ -647,6 +725,7 @@ principal() {
   si_marcada dns          preguntar_dns
   confirmar
 
+  iniciar_registro install
   si_marcada nombre       configurar_nombre_equipo
   instalar_paquetes
   si_marcada usuario_sudo anadir_usuario_sudo
@@ -658,16 +737,6 @@ principal() {
   si_marcada issue        ip_en_issue
   si_marcada prompt       prompt_root_rojo
   return 0
-}
-
-# ¿Alguna interfaz usa DHCP (según lo elegido o, si no se configura la red, el fichero actual)?
-hay_dhcp() {
-  local ifc
-  if seleccionada red && [ "${#INTERFACES[@]}" -gt 0 ]; then
-    for ifc in "${INTERFACES[@]}"; do [ "${RED_METODO[$ifc]}" = dhcp ] && return 0; done
-    return 1
-  fi
-  [ -f "$FICHERO_INTERFACES" ] && grep -qE '^[[:space:]]*iface[[:space:]].*inet[[:space:]]+dhcp' "$FICHERO_INTERFACES"
 }
 
 main() {
@@ -688,4 +757,5 @@ main() {
   fi
 }
 
-main "$@"
+# Las pruebas (tests/) cargan las funciones con LINUX_SCRIPT_TEST=1 sin ejecutar nada
+[ "${LINUX_SCRIPT_TEST:-}" = 1 ] || main "$@"

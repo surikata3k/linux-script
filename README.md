@@ -1,20 +1,48 @@
 # linux-script
 
-Scripts de configuración inicial que se descargan y ejecutan con un solo comando:
+[![CI](https://github.com/surikata3k/linux-script/actions/workflows/ci.yml/badge.svg)](https://github.com/surikata3k/linux-script/actions/workflows/ci.yml)
 
-- `install.sh`: Debian (servidor).
-- `ubuntu-desktop.sh`: Ubuntu Desktop recién instalado (ver [Ubuntu Desktop](#ubuntu-desktop)).
-- `ubuntu-setup.sh`: Ubuntu 26.04 Desktop, versión sencilla sin menús (ver [Ubuntu Desktop (`ubuntu-setup.sh`)](#ubuntu-desktop-ubuntu-setupsh)).
+Scripts de configuración inicial que se descargan y ejecutan con un solo comando.
 
-## Qué hace
+| Script | Sistema | Qué hace |
+| --- | --- | --- |
+| [`install.sh`](#installsh-debian) | Debian (servidor) | Nombre del equipo, usuario en sudo, SSH, red IPv4, DNS, GRUB, IP en la pantalla de login y prompt de root en rojo. |
+| [`ubuntu-desktop.sh`](#ubuntu-desktopsh-ubuntu-desktop) | Ubuntu Desktop 24.04 y 26.04 | Nombre del equipo, aplicaciones (VS Code, Brave, herramientas de máquina virtual…), cortafuegos y ajustes de GNOME: tema oscuro con acento teal, fondo menta, dock y terminal Dracula. |
 
-Primero ejecuta `apt update`. Después muestra un menú con todos los cambios (todos marcados por
-defecto) para que elijas cuáles aplicar: escribe los números para marcarlos o desmarcarlos,
-`t` para todos, `n` para ninguno, Intro para continuar o `q` para salir. Antes de aplicar nada
-muestra un resumen y pide confirmación. Sin terminal interactiva, aplica todos los cambios
-excepto la configuración de red.
+Los dos funcionan igual: primero hacen todas las preguntas con menús (escribe los números para
+marcar o desmarcar, `t` para todos, `n` para ninguno, Intro para continuar o `q` para salir),
+muestran un resumen, piden confirmación y después trabajan solos. Sin terminal interactiva
+aplican las opciones marcadas por defecto. Antes de modificar un fichero de configuración
+guardan una copia como `fichero.bak-FECHA`.
 
-Antes de modificar un fichero de configuración guarda una copia como `fichero.bak-FECHA`.
+## Versiones
+
+Cada versión publicada se puede descargar desde
+[Releases](https://github.com/surikata3k/linux-script/releases):
+
+- **Última versión publicada** (recomendado):
+  `https://github.com/surikata3k/linux-script/releases/latest/download/<script>`
+- **Una versión concreta**, que no cambia aunque se modifiquen los scripts (útil para que en
+  clase todo el mundo ejecute lo mismo):
+  `https://github.com/surikata3k/linux-script/releases/download/v1.0.0/<script>`
+- **Versión en desarrollo** (rama `main`):
+  `https://raw.githubusercontent.com/surikata3k/linux-script/main/<script>`
+
+Para publicar una versión nueva basta con crear y subir una etiqueta (`git tag v1.1.0 && git push
+origin v1.1.0`): GitHub crea la versión con los scripts adjuntos.
+
+## Registro
+
+Cada ejecución guarda todo lo que muestra (desde que se confirma) en
+`/var/log/linux-script/<script>-FECHA.log`, para poder ver después qué ha pasado si algo falla.
+
+---
+
+## `install.sh` (Debian)
+
+Primero ejecuta `apt update` y después muestra un menú con todos los cambios (todos marcados por
+defecto excepto reiniciar). Sin terminal interactiva aplica todos los cambios excepto la
+configuración de red.
 
 Cambios disponibles:
 
@@ -38,59 +66,52 @@ Cambios disponibles:
 - Reinicia el equipo al terminar (siempre es la última opción y no está marcada por defecto;
   espera 5 segundos y se puede cancelar con Ctrl+C).
 
-## Uso
+### Uso
 
 En una instalación nueva de Debian puede que `sudo` y `curl` aún no estén instalados, así que
 lo más seguro es hacerse root con `su -` y usar `wget`, que viene por defecto:
 
 ```bash
 su -
-wget -qO- https://raw.githubusercontent.com/surikata3k/linux-script/main/install.sh | bash
-```
-
-Si ya tienes `sudo` y `curl`:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/surikata3k/linux-script/main/install.sh | sudo bash
+wget -qO- https://github.com/surikata3k/linux-script/releases/latest/download/install.sh | bash
 ```
 
 Si prefieres revisarlo antes de ejecutarlo:
 
 ```bash
-wget https://raw.githubusercontent.com/surikata3k/linux-script/main/install.sh
+wget https://github.com/surikata3k/linux-script/releases/latest/download/install.sh
 less install.sh
 bash install.sh   # como root
 ```
 
 Al terminar, abre una nueva sesión de root (o ejecuta `source /root/.bashrc`) para ver el prompt en rojo.
 
-## Personalizar
-
-- Para añadir o quitar paquetes o tareas, edita las listas `TAREAS` y `SELECCION` (sección «Menú de selección») de `install.sh`; un paquete se añade como `pkg:nombre`.
-- Para añadir otras tareas, crea una función y llámala desde `principal()`.
-
 ---
 
-## Ubuntu Desktop
+## `ubuntu-desktop.sh` (Ubuntu Desktop)
 
-`ubuntu-desktop.sh` está pensado para un Ubuntu Desktop recién instalado (probado con los
-esquemas de Ubuntu 26.04; también contempla la 24.04). Ejecútalo con `sudo` desde la sesión
-gráfica del usuario:
+Pensado para un Ubuntu Desktop recién instalado (24.04 o 26.04). Ejecútalo con `sudo` desde la
+sesión gráfica del usuario:
 
 ```bash
-wget -qO- https://raw.githubusercontent.com/surikata3k/linux-script/main/ubuntu-desktop.sh | sudo bash
+wget -qO- https://github.com/surikata3k/linux-script/releases/latest/download/ubuntu-desktop.sh | sudo bash
 ```
 
 Al empezar hace todas las preguntas y después trabaja solo:
 
 1. **Nombre del equipo** (Intro mantiene el actual). Se añade a `/etc/hosts` como `nombre.home.arpa`.
-2. **Aplicaciones y paquetes** a instalar (todos marcados por defecto):
-   `openssh-server`, `open-vm-tools`, `open-vm-tools-desktop`, `curl`, `git`, `vim`, `htop`,
+2. **Aplicaciones y paquetes** a instalar: `openssh-server`, `curl`, `git`, `vim`, `htop`,
    `build-essential`, `gnome-tweaks`, `gnome-shell-extension-manager`, **Visual Studio Code** y
    **Brave** (desde sus repositorios apt oficiales, así se actualizan con `apt upgrade`) y
    **Flatpak** con Flathub.
+   Las **herramientas de máquina virtual** solo se marcan si el equipo es una máquina virtual
+   de ese tipo (se detecta con `systemd-detect-virt`):
+   - VMware: `open-vm-tools` y `open-vm-tools-desktop`.
+   - KVM/QEMU/Proxmox: `spice-vdagent` y `qemu-guest-agent`.
+   - VirtualBox: `virtualbox-guest-x11`.
 3. **Cambios de configuración**:
-   - Actualizar el sistema (`apt full-upgrade` y `autoremove`).
+   - Actualizar el sistema (`apt full-upgrade` y `autoremove`; `needrestart` reinicia los
+     servicios sin preguntar).
    - Activar el servicio SSH y el cortafuegos `ufw` (permitiendo SSH).
    - Ajustes de GNOME: tema oscuro, color de acento **teal** (en las aplicaciones GTK3 e iconos
      se usa la variante de Yaru más parecida, `prussiangreen`, si existe), fondo de pantalla de
@@ -104,10 +125,6 @@ Al empezar hace todas las preguntas y después trabaja solo:
    - Prompt de `root` en rojo.
    - Reiniciar al terminar (no marcado por defecto).
 
-Los menús funcionan como en `install.sh`: escribe los números para marcar o desmarcar, `t` para
-todos, `n` para ninguno, Intro para continuar o `q` para salir. Antes de aplicar nada muestra un
-resumen y pide confirmación. Sin terminal interactiva aplica lo marcado por defecto.
-
 ### Cómo se aplican los ajustes del escritorio
 
 - Se guardan en la base de datos de sistema de dconf (`/etc/dconf/db/local.d/50-linux-script-*`,
@@ -118,39 +135,39 @@ resumen y pide confirmación. Sin terminal interactiva aplica lo marcado por def
   abierta (así también cambia su terminal, que ya tiene un perfil propio si la ha abierto).
 - Solo se fijan en el dock las aplicaciones que estén instaladas.
 
-### Personalizar
-
-- Paquetes y aplicaciones: listas `APLICACIONES` y `SEL_APLICACIONES` (un paquete de apt se añade
-  como `pkg:nombre`). Cambios de configuración: listas `TAREAS` y `SEL_TAREAS`.
-- Ajustes del escritorio: listas `AJUSTES_GNOME` y `AJUSTES_DOCK` (`ruta|clave|valor|descripción`),
-  y `DOCK_QUITAR` / `aplicaciones_a_fijar` para el dock. Para saber qué ruta y clave corresponden a
-  una opción, ejecuta `dconf watch /` y cámbiala desde la configuración de GNOME.
-
 ---
 
-## Ubuntu Desktop (`ubuntu-setup.sh`)
+## Desarrollo
 
-Script pensado para una instalación limpia de **Ubuntu 26.04 Desktop** (sin drivers NVIDIA).
-
-### Qué configura
-
-- **Herramientas CLI:** `git`, `curl`, `tmux`, `htop`, `btop`.
-- **Aplicaciones de escritorio (repositorios APT oficiales):** Brave Browser (`brave-browser`) y Visual Studio Code (`code`).
-- **GNOME:**
-  - Modo oscuro (`prefer-dark`) y color de acento **Teal**.
-  - Dock en la parte inferior (`BOTTOM`) con tamaño de iconos `26`.
-  - Fondo de pantalla sólido color menta (`#98D8C8` por defecto).
-
-### Uso
-
-Ejecútalo desde una terminal dentro de tu sesión de escritorio (sin `sudo`; el script lo pedirá cuando haga falta):
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/surikata3k/linux-script/main/ubuntu-setup.sh | bash
+```
+src/comun.sh            código común (mensajes, menús, nombre del equipo, apt, registro...)
+src/install.sh          fuente de install.sh
+src/ubuntu-desktop.sh   fuente de ubuntu-desktop.sh
+build.sh                genera install.sh y ubuntu-desktop.sh en la raíz
+tests/                  pruebas
+.github/workflows/      CI y publicación de versiones
 ```
 
-Para usar otro tono de menta sin editar el archivo:
+- **No edites `install.sh` ni `ubuntu-desktop.sh` de la raíz**: se generan. Edita `src/` y ejecuta
+  `./build.sh`, que sustituye la línea `# @incluir comun.sh` por el código común. Los scripts
+  generados son un único fichero para que se puedan ejecutar con `wget ... | bash`.
+- **Pruebas**: `bash tests/run.sh`. Las que necesitan algo que no está instalado (dconf y los
+  esquemas de GNOME, conexión a Internet, `script`) se omiten.
+- **CI** (GitHub Actions), en cada push a `main`:
+  - comprueba que los scripts generados están al día, la sintaxis y `shellcheck`;
+  - ejecuta las pruebas en Ubuntu 24.04 y 26.04;
+  - ejecuta los scripts completos sin terminal en contenedores (Ubuntu 24.04 y 26.04 para
+    `ubuntu-desktop.sh`, Debian 13 para `install.sh`) y comprueba el resultado.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/surikata3k/linux-script/main/ubuntu-setup.sh | MINT_COLOR="#8FD3C1" bash
-```
+### Personalizar
+
+- `install.sh`: listas `TAREAS` y `SELECCION` (un paquete se añade como `pkg:nombre`).
+- `ubuntu-desktop.sh`: listas `APLICACIONES` / `SEL_APLICACIONES` y `TAREAS` / `SEL_TAREAS`;
+  ajustes del escritorio en `AJUSTES_GNOME` y `AJUSTES_DOCK` (`ruta|clave|valor|descripción`), y
+  `DOCK_QUITAR` / `aplicaciones_a_fijar` para el dock. Para saber qué ruta y clave corresponden a
+  una opción, ejecuta `dconf watch /` y cámbiala desde la configuración de GNOME.
+- Para añadir una tarea, crea una función y llámala desde `principal()` con `si_marcada`.
+
+## Licencia
+
+[MIT](LICENSE)

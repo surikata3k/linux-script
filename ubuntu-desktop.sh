@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 #
+# FICHERO GENERADO por build.sh a partir de src/ubuntu-desktop.sh y src/comun.sh.
+# No lo edites aquí: edita src/ y ejecuta ./build.sh.
+#
 # ubuntu-desktop.sh — Configuración inicial de Ubuntu Desktop recién instalado
 #                     (nombre del equipo, aplicaciones y paquetes a elegir, VS Code, Brave,
 #                     SSH, cortafuegos, ajustes de GNOME, dock, terminal Dracula y
@@ -9,6 +12,11 @@
 #   wget -qO- https://raw.githubusercontent.com/surikata3k/linux-script/main/ubuntu-desktop.sh | sudo bash
 #
 set -Eeuo pipefail
+
+# shellcheck shell=bash
+# ======================================================================
+# Código común (src/comun.sh): build.sh lo incluye en cada script.
+# ======================================================================
 
 # ---------- Colores y mensajes ----------
 if [ -t 1 ]; then
@@ -27,11 +35,256 @@ SELLO=$(date +%Y%m%d-%H%M%S)
 # ---------- Comprobaciones previas ----------
 comprobar_root() {
   if [ "$(id -u)" -ne 0 ]; then
-    error "Este script debe ejecutarse como root (usa sudo)."
+    error "Este script debe ejecutarse como root (usa sudo o su -)."
     exit 1
   fi
 }
 
+# ¿Hay una terminal para preguntar? Se usa /dev/tty porque, al ejecutar con
+# "wget ... | bash", la entrada estándar es el propio script.
+hay_tty() { { : </dev/tty; } 2>/dev/null; }
+
+hay_systemd() { command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; }
+
+# ---------- Registro de la ejecución ----------
+# Desde que se llama, todo lo que se muestra se guarda también (sin colores) en
+# /var/log/linux-script/. Se llama después de las preguntas para que el registro
+# no desordene lo que se escribe en la terminal mientras se responde.
+DIR_REGISTRO="/var/log/linux-script"
+FICHERO_REGISTRO=""
+iniciar_registro() {   # iniciar_registro NOMBRE_DEL_SCRIPT
+  mkdir -p "$DIR_REGISTRO"
+  chmod 700 "$DIR_REGISTRO"
+  FICHERO_REGISTRO="$DIR_REGISTRO/$1-$SELLO.log"
+  : > "$FICHERO_REGISTRO"
+  chmod 600 "$FICHERO_REGISTRO"
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;]*m//g' >> "$FICHERO_REGISTRO")) 2>&1
+  info "Registro de esta ejecución: $FICHERO_REGISTRO"
+}
+
+# ---------- Paquetes (apt) ----------
+export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a   # needrestart: reiniciar los servicios sin preguntar
+APT_OPCIONES=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+
+actualizar_lista_paquetes() {
+  info "Actualizando la lista de paquetes (apt update)..."
+  apt-get update -y
+}
+
+PAQUETES=()   # se rellena según lo elegido en el menú
+instalar_paquetes() {
+  [ "${#PAQUETES[@]}" -gt 0 ] || return 0
+  info "Instalando: ${PAQUETES[*]}"
+  apt-get "${APT_OPCIONES[@]}" install "${PAQUETES[@]}"
+}
+
+# ---------- Copias de seguridad ----------
+copia_seguridad() {   # copia el fichero (si existe) a fichero.bak-FECHA y muestra la ruta
+  local f="$1" copia="$1.bak-$SELLO"
+  [ -e "$f" ] || return 0
+  cp -aL "$f" "$copia"
+  info "Copia de seguridad: $copia"
+}
+
+# ---------- SSH ----------
+activar_ssh() {
+  if ! dpkg -s openssh-server >/dev/null 2>&1; then
+    aviso "openssh-server no está instalado; no se puede activar el servicio SSH."
+    return 0
+  fi
+  if hay_systemd; then
+    info "Activando el servicio SSH..."
+    systemctl enable --now ssh
+  else
+    aviso "systemd no está activo; no se ha podido arrancar el servicio SSH."
+  fi
+}
+
+# ---------- Nombre del equipo ----------
+DOMINIO_LOCAL="home.arpa"
+FICHERO_HOSTS="/etc/hosts"
+FICHERO_HOSTNAME="/etc/hostname"
+NOMBRE_EQUIPO=""
+
+nombre_valido() {
+  # RFC 1123: letras, números y guiones; 1-63 caracteres; sin guion al principio ni al final
+  [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
+}
+
+preguntar_nombre_equipo() {
+  local actual respuesta
+  actual=$(hostname -s 2>/dev/null || cat "$FICHERO_HOSTNAME")
+
+  if ! hay_tty; then
+    NOMBRE_EQUIPO="$actual"
+    aviso "Sin terminal interactiva: se mantiene el nombre del equipo '$NOMBRE_EQUIPO'."
+    return
+  fi
+
+  while true; do
+    printf '\n¿Nombre del equipo? [%s] (Intro para mantenerlo): ' "$actual" >/dev/tty
+    IFS= read -r respuesta </dev/tty || respuesta=""
+    respuesta="${respuesta:-$actual}"
+    respuesta="${respuesta,,}"   # a minúsculas
+    if nombre_valido "$respuesta"; then
+      NOMBRE_EQUIPO="$respuesta"
+      return
+    fi
+    error "Nombre no válido: usa solo letras, números y guiones (máx. 63, sin guion al principio ni al final)."
+  done
+}
+
+configurar_nombre_equipo() {
+  local fqdn="${NOMBRE_EQUIPO}.${DOMINIO_LOCAL}"
+  local linea="127.0.1.1	${fqdn} ${NOMBRE_EQUIPO}"
+
+  # /etc/hosts: sustituye la línea 127.0.1.1 (la que usan Debian y Ubuntu para el nombre del
+  # equipo) y la coloca justo después de la de 127.0.0.1; si no existe ésta, la añade al final.
+  info "Actualizando $FICHERO_HOSTS: $fqdn"
+  touch "$FICHERO_HOSTS"
+  awk -v linea="$linea" '
+    $1 == "127.0.1.1" { next }
+    { print }
+    !hecho && $1 == "127.0.0.1" { print linea; hecho = 1 }
+    END { if (!hecho) print linea }
+  ' "$FICHERO_HOSTS" > "$FICHERO_HOSTS.tmp"
+  cat "$FICHERO_HOSTS.tmp" > "$FICHERO_HOSTS"   # conserva permisos y propietario
+  rm -f "$FICHERO_HOSTS.tmp"
+
+  if [ "$(hostname -s 2>/dev/null)" = "$NOMBRE_EQUIPO" ]; then
+    info "El nombre del equipo ya es '$NOMBRE_EQUIPO'."
+    return
+  fi
+
+  info "Cambiando el nombre del equipo a '$NOMBRE_EQUIPO'..."
+  if command -v hostnamectl >/dev/null 2>&1 && hay_systemd; then
+    hostnamectl set-hostname "$NOMBRE_EQUIPO"
+  else
+    echo "$NOMBRE_EQUIPO" > "$FICHERO_HOSTNAME"
+    hostname "$NOMBRE_EQUIPO"
+  fi
+}
+
+# ---------- Prompt de root en rojo ----------
+FICHERO_BASHRC_ROOT="/root/.bashrc"
+prompt_root_rojo() {
+  local bashrc="$FICHERO_BASHRC_ROOT"
+  local inicio='# >>> linux-script: prompt root rojo >>>'
+  local fin='# <<< linux-script: prompt root rojo <<<'
+
+  info "Configurando el prompt de root en rojo..."
+  touch "$bashrc"
+  # Elimina un bloque anterior para no duplicarlo si el script se ejecuta varias veces
+  sed -i "/^${inicio}\$/,/^${fin}\$/d" "$bashrc"
+
+  cat >> "$bashrc" <<EOF
+${inicio}
+PS1='\${debian_chroot:+(\$debian_chroot)}\[\e[1;31m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[1;31m\]\\\$\[\e[0m\] '
+${fin}
+EOF
+}
+
+# ---------- Reinicio ----------
+reiniciar_equipo() {
+  local i
+  aviso "El equipo se reiniciará en 5 segundos (Ctrl+C para cancelar)..."
+  for i in 5 4 3 2 1; do printf '%s ' "$i"; sleep 1; done
+  echo
+  if hay_systemd; then
+    systemctl reboot
+  else
+    reboot
+  fi
+}
+
+# ---------- Menús de selección ----------
+# Cada script define sus listas de opciones (identificadores) y, en paralelo, si cada
+# opción está marcada (1) o no (0), y las registra en LISTAS_MENU como "LISTA:SELECCION".
+# También define descripcion(), que da el texto de cada identificador.
+LISTAS_MENU=()
+
+_buscar_opcion() {   # _buscar_opcion LISTA SELECCION ID [VALOR]: 0/1 = marcada o no, 2 = no está
+  local -n _lista="$1" _sel="$2"
+  local i
+  for i in "${!_lista[@]}"; do
+    if [ "${_lista[$i]}" = "$3" ]; then
+      [ -n "${4:-}" ] && _sel[i]="$4"
+      [ "${_sel[$i]}" = 1 ]
+      return
+    fi
+  done
+  return 2
+}
+
+seleccionada() {   # ¿está marcada la opción con este identificador (en cualquier menú)?
+  local par r
+  for par in "${LISTAS_MENU[@]}"; do
+    _buscar_opcion "${par%%:*}" "${par#*:}" "$1" && r=0 || r=$?
+    [ "$r" -ne 2 ] && return "$r"
+  done
+  return 1
+}
+
+marcar_opcion() {   # marcar_opcion ID 0|1
+  local par
+  for par in "${LISTAS_MENU[@]}"; do
+    _buscar_opcion "${par%%:*}" "${par#*:}" "$1" "$2" || true
+  done
+}
+
+# elegir_opciones "Título" LISTA SELECCION
+elegir_opciones() {
+  local titulo="$1" respuesta n i marca
+  local -n lista="$2" sel="$3"
+  hay_tty || return 0
+  while true; do
+    {
+      echo
+      echo "$titulo"
+      for i in "${!lista[@]}"; do
+        if [ "${sel[$i]}" = 1 ]; then marca="[x]"; else marca="[ ]"; fi
+        printf '  %2d) %s %s\n' "$((i + 1))" "$marca" "$(descripcion "${lista[$i]}")"
+      done
+      echo
+      echo "Escribe los números para marcar/desmarcar (p. ej.: 2 5), \"t\" = todos, \"n\" = ninguno,"
+      echo "Intro = continuar, \"q\" = salir sin hacer nada."
+      printf '> '
+    } >/dev/tty
+    IFS= read -r respuesta </dev/tty || respuesta=""
+    case "$respuesta" in
+      "")      return ;;
+      q|Q)     info "Saliendo sin hacer cambios."; exit 0 ;;
+      t|T)     for i in "${!sel[@]}"; do sel[i]=1; done ;;
+      n|N)     for i in "${!sel[@]}"; do sel[i]=0; done ;;
+      *)       for n in ${respuesta//,/ }; do
+                 if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le "${#lista[@]}" ]; then
+                   i=$((n - 1)); sel[i]=$((1 - sel[i]))
+                 else
+                   error "Opción no válida: $n"
+                 fi
+               done ;;
+    esac
+  done
+}
+
+preguntar_continuar() {   # pregunta [S/n]; sale del script si la respuesta es no
+  local respuesta
+  printf '¿Continuar? [S/n]: ' >/dev/tty
+  IFS= read -r respuesta </dev/tty || respuesta=""
+  case "$respuesta" in
+    ""|s|S|si|SI|sí|Sí|y|Y) return 0 ;;
+    *) info "Cancelado. No se ha hecho ningún cambio."; exit 0 ;;
+  esac
+}
+
+# Ejecuta la función $2 si la opción $1 está marcada. Se usa "if" y no "&&"
+# para que "set -e" siga deteniendo el script si la función falla.
+si_marcada() {
+  if seleccionada "$1"; then "$2"; fi
+}
+
+# ---------- Comprobaciones previas ----------
 comprobar_ubuntu() {
   # shellcheck disable=SC1091
   [ -f /etc/os-release ] && . /etc/os-release
@@ -44,12 +297,6 @@ comprobar_ubuntu() {
     aviso "No se ha encontrado GNOME: los ajustes del escritorio no tendrán efecto."
   fi
 }
-
-# ¿Hay una terminal para preguntar? Se usa /dev/tty porque, al ejecutar con
-# "wget ... | sudo bash", la entrada estándar es el propio script.
-hay_tty() { { : </dev/tty; } 2>/dev/null; }
-
-hay_systemd() { command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; }
 
 # ---------- Usuario de la sesión gráfica ----------
 # Los ajustes del escritorio se guardan como valores por defecto para todos los
@@ -83,25 +330,10 @@ como_usuario() {   # ejecuta un comando en la sesión gráfica del usuario
 }
 
 # ---------- Paquetes ----------
-export DEBIAN_FRONTEND=noninteractive
-APT_OPCIONES=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
-
-actualizar_lista_paquetes() {
-  info "Actualizando la lista de paquetes (apt update)..."
-  apt-get update -y
-}
-
 actualizar_sistema() {
   info "Actualizando el sistema (apt full-upgrade)..."
   apt-get "${APT_OPCIONES[@]}" full-upgrade
   apt-get -y autoremove
-}
-
-PAQUETES=()   # se rellena según lo elegido en el menú
-instalar_paquetes() {
-  [ "${#PAQUETES[@]}" -gt 0 ] || return 0
-  info "Instalando: ${PAQUETES[*]}"
-  apt-get "${APT_OPCIONES[@]}" install "${PAQUETES[@]}"
 }
 
 # ---------- Aplicaciones de repositorios oficiales externos ----------
@@ -198,20 +430,6 @@ configurar_flatpak() {
   aviso "Las aplicaciones de Flathub aparecerán en el menú tras cerrar e iniciar sesión."
 }
 
-# ---------- SSH ----------
-activar_ssh() {
-  if ! dpkg -s openssh-server >/dev/null 2>&1; then
-    aviso "openssh-server no está instalado; no se puede activar el servicio SSH."
-    return 0
-  fi
-  if hay_systemd; then
-    info "Activando el servicio SSH..."
-    systemctl enable --now ssh
-  else
-    aviso "systemd no está activo; no se ha podido arrancar el servicio SSH."
-  fi
-}
-
 # ---------- Cortafuegos (ufw) ----------
 configurar_cortafuegos() {
   if ! command -v ufw >/dev/null 2>&1; then
@@ -242,7 +460,7 @@ activar_perfil_dconf() {
   if [ ! -f "$perfil" ]; then
     printf 'user-db:user\nsystem-db:local\n' > "$perfil"
   elif ! grep -qx 'system-db:local' "$perfil"; then
-    cp -a "$perfil" "$perfil.bak-$SELLO"
+    copia_seguridad "$perfil"
     echo 'system-db:local' >> "$perfil"
   fi
 }
@@ -466,117 +684,52 @@ configurar_terminal() {
   aviso_sin_sesion
 }
 
-# ---------- Prompt de root en rojo ----------
-prompt_root_rojo() {
-  local bashrc=/root/.bashrc
-  local inicio='# >>> linux-script: prompt root rojo >>>'
-  local fin='# <<< linux-script: prompt root rojo <<<'
-
-  info "Configurando el prompt de root en rojo..."
-  touch "$bashrc"
-  # Elimina un bloque anterior para no duplicarlo si el script se ejecuta varias veces
-  sed -i "/^${inicio}\$/,/^${fin}\$/d" "$bashrc"
-
-  cat >> "$bashrc" <<EOF
-${inicio}
-PS1='\${debian_chroot:+(\$debian_chroot)}\[\e[1;31m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[1;31m\]\\\$\[\e[0m\] '
-${fin}
-EOF
+# ---------- Máquina virtual ----------
+# Las herramientas para máquinas virtuales solo se marcan si el equipo es una máquina
+# virtual del tipo correspondiente (systemd-detect-virt).
+detectar_virtualizacion() {
+  command -v systemd-detect-virt >/dev/null 2>&1 || return 0
+  systemd-detect-virt --vm 2>/dev/null || true
 }
 
-# ---------- Nombre del equipo ----------
-DOMINIO_LOCAL="home.arpa"
-FICHERO_HOSTS="/etc/hosts"
-FICHERO_HOSTNAME="/etc/hostname"
-NOMBRE_EQUIPO=""
-
-nombre_valido() {
-  # RFC 1123: letras, números y guiones; 1-63 caracteres; sin guion al principio ni al final
-  [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
-}
-
-preguntar_nombre_equipo() {
-  local actual respuesta
-  actual=$(hostname -s 2>/dev/null || cat "$FICHERO_HOSTNAME")
-
-  if ! hay_tty; then
-    NOMBRE_EQUIPO="$actual"
-    aviso "Sin terminal interactiva: se mantiene el nombre del equipo '$NOMBRE_EQUIPO'."
-    return
-  fi
-
-  while true; do
-    printf '\n¿Nombre del equipo? [%s] (Intro para mantenerlo): ' "$actual" >/dev/tty
-    IFS= read -r respuesta </dev/tty || respuesta=""
-    respuesta="${respuesta:-$actual}"
-    respuesta="${respuesta,,}"   # a minúsculas
-    if nombre_valido "$respuesta"; then
-      NOMBRE_EQUIPO="$respuesta"
-      return
-    fi
-    error "Nombre no válido: usa solo letras, números y guiones (máx. 63, sin guion al principio ni al final)."
-  done
-}
-
-configurar_nombre_equipo() {
-  local fqdn="${NOMBRE_EQUIPO}.${DOMINIO_LOCAL}"
-  local linea="127.0.1.1	${fqdn} ${NOMBRE_EQUIPO}"
-
-  # /etc/hosts: sustituye la línea 127.0.1.1 (la que usa Ubuntu para el nombre del equipo)
-  # y la coloca justo después de la de 127.0.0.1; si no existe ésta, la añade al final.
-  info "Actualizando $FICHERO_HOSTS: $fqdn"
-  touch "$FICHERO_HOSTS"
-  awk -v linea="$linea" '
-    $1 == "127.0.1.1" { next }
-    { print }
-    !hecho && $1 == "127.0.0.1" { print linea; hecho = 1 }
-    END { if (!hecho) print linea }
-  ' "$FICHERO_HOSTS" > "$FICHERO_HOSTS.tmp"
-  cat "$FICHERO_HOSTS.tmp" > "$FICHERO_HOSTS"   # conserva permisos y propietario
-  rm -f "$FICHERO_HOSTS.tmp"
-
-  if [ "$(hostname -s 2>/dev/null)" = "$NOMBRE_EQUIPO" ]; then
-    info "El nombre del equipo ya es '$NOMBRE_EQUIPO'."
-    return
-  fi
-
-  info "Cambiando el nombre del equipo a '$NOMBRE_EQUIPO'..."
-  if command -v hostnamectl >/dev/null 2>&1 && hay_systemd; then
-    hostnamectl set-hostname "$NOMBRE_EQUIPO"
-  else
-    echo "$NOMBRE_EQUIPO" > "$FICHERO_HOSTNAME"
-    hostname "$NOMBRE_EQUIPO"
-  fi
-}
-
-# ---------- Reinicio ----------
-reiniciar_equipo() {
-  local i
-  aviso "El equipo se reiniciará en 5 segundos (Ctrl+C para cancelar)..."
-  for i in 5 4 3 2 1; do printf '%s ' "$i"; sleep 1; done
-  echo
-  if hay_systemd; then
-    systemctl reboot
-  else
-    reboot
+preseleccionar_virtualizacion() {
+  local virt
+  virt=$(detectar_virtualizacion)
+  VIRTUALIZACION="${virt:-none}"
+  case "$VIRTUALIZACION" in
+    vmware)   marcar_opcion pkg:open-vm-tools 1; marcar_opcion pkg:open-vm-tools-desktop 1 ;;
+    kvm|qemu) marcar_opcion pkg:spice-vdagent 1; marcar_opcion pkg:qemu-guest-agent 1 ;;
+    oracle)   marcar_opcion pkg:virtualbox-guest-x11 1 ;;
+  esac
+  if [ "$VIRTUALIZACION" != none ]; then
+    info "Máquina virtual detectada: $VIRTUALIZACION"
   fi
 }
 
 # ---------- Menús de selección ----------
 # Cada opción tiene un identificador y si está marcada (1) o no (0).
 # Un paquete de apt se añade como "pkg:nombre".
-APLICACIONES=(pkg:openssh-server pkg:open-vm-tools pkg:open-vm-tools-desktop pkg:curl pkg:git pkg:vim pkg:htop pkg:build-essential pkg:gnome-tweaks pkg:gnome-shell-extension-manager vscode brave flatpak)
-SEL_APLICACIONES=(1              1                 1                         1        1       1       1        1                  1                1                                1      1     1)
+APLICACIONES=(pkg:openssh-server pkg:curl pkg:git pkg:vim pkg:htop pkg:build-essential pkg:gnome-tweaks pkg:gnome-shell-extension-manager vscode brave flatpak pkg:open-vm-tools pkg:open-vm-tools-desktop pkg:spice-vdagent pkg:qemu-guest-agent pkg:virtualbox-guest-x11)
+# shellcheck disable=SC2034  # se usa a través de LISTAS_MENU
+SEL_APLICACIONES=(1              1        1       1       1        1                  1                1                                1      1     1       0                 0                         0                 0                    0)
+# Las herramientas de máquina virtual se marcan en preseleccionar_virtualizacion().
 
 TAREAS=(actualizar ssh cortafuegos gnome dock terminal prompt reiniciar)
+# shellcheck disable=SC2034  # se usa a través de LISTAS_MENU
 SEL_TAREAS=(1      1   1           1     1    1        1      0)
 # "reiniciar" va siempre al final y no está marcado por defecto.
+
+LISTAS_MENU=("APLICACIONES:SEL_APLICACIONES" "TAREAS:SEL_TAREAS")
+VIRTUALIZACION="none"
 
 descripcion() {
   local p
   case "$1" in
-    pkg:open-vm-tools)         p="open-vm-tools (herramientas para máquinas virtuales VMware)" ;;
-    pkg:open-vm-tools-desktop) p="open-vm-tools-desktop (copiar/pegar y ajuste de pantalla en VMware)" ;;
+    pkg:open-vm-tools)         p="open-vm-tools (máquinas virtuales VMware)" ;;
+    pkg:open-vm-tools-desktop) p="open-vm-tools-desktop (VMware: copiar/pegar y ajuste de pantalla)" ;;
+    pkg:spice-vdagent)         p="spice-vdagent (KVM/QEMU/Proxmox: copiar/pegar y ajuste de pantalla)" ;;
+    pkg:qemu-guest-agent)      p="qemu-guest-agent (KVM/QEMU/Proxmox: agente del sistema invitado)" ;;
+    pkg:virtualbox-guest-x11)  p="virtualbox-guest-x11 (VirtualBox: copiar/pegar y ajuste de pantalla)" ;;
     pkg:*)                     p="${1#pkg:}" ;;
   esac
   case "$1" in
@@ -597,54 +750,8 @@ descripcion() {
   esac
 }
 
-seleccionada() {   # ¿está marcada la opción con este identificador (en cualquier menú)?
-  local i
-  for i in "${!APLICACIONES[@]}"; do
-    [ "${APLICACIONES[$i]}" = "$1" ] && { [ "${SEL_APLICACIONES[$i]}" = 1 ]; return; }
-  done
-  for i in "${!TAREAS[@]}"; do
-    [ "${TAREAS[$i]}" = "$1" ] && { [ "${SEL_TAREAS[$i]}" = 1 ]; return; }
-  done
-  return 1
-}
-
-# elegir_opciones "Título" NOMBRE_LISTA NOMBRE_SELECCION
-elegir_opciones() {
-  local titulo="$1" respuesta n i marca
-  local -n lista="$2" sel="$3"
-  hay_tty || return 0
-  while true; do
-    {
-      echo
-      echo "$titulo"
-      for i in "${!lista[@]}"; do
-        if [ "${sel[$i]}" = 1 ]; then marca="[x]"; else marca="[ ]"; fi
-        printf '  %2d) %s %s\n' "$((i + 1))" "$marca" "$(descripcion "${lista[$i]}")"
-      done
-      echo
-      echo "Escribe los números para marcar/desmarcar (p. ej.: 2 5), \"t\" = todos, \"n\" = ninguno,"
-      echo "Intro = continuar, \"q\" = salir sin hacer nada."
-      printf '> '
-    } >/dev/tty
-    IFS= read -r respuesta </dev/tty || respuesta=""
-    case "$respuesta" in
-      "")      return ;;
-      q|Q)     info "Saliendo sin hacer cambios."; exit 0 ;;
-      t|T)     for i in "${!sel[@]}"; do sel[$i]=1; done ;;
-      n|N)     for i in "${!sel[@]}"; do sel[$i]=0; done ;;
-      *)       for n in ${respuesta//,/ }; do
-                 if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le "${#lista[@]}" ]; then
-                   i=$((n - 1)); sel[$i]=$((1 - sel[$i]))
-                 else
-                   error "Opción no válida: $n"
-                 fi
-               done ;;
-    esac
-  done
-}
-
 confirmar() {
-  local respuesta t apps=()
+  local t apps=()
   hay_tty || return 0
   for t in "${APLICACIONES[@]}"; do
     [[ "$t" != pkg:* ]] && seleccionada "$t" && apps+=("$t")
@@ -661,19 +768,8 @@ confirmar() {
     if [ -n "$USUARIO_ESCRITORIO" ]; then
       echo "  Los ajustes del escritorio se aplican por defecto a todos los usuarios y ahora a '$USUARIO_ESCRITORIO'."
     fi
-    printf '¿Continuar? [S/n]: '
   } >/dev/tty
-  IFS= read -r respuesta </dev/tty || respuesta=""
-  case "$respuesta" in
-    ""|s|S|si|SI|sí|Sí|y|Y) return 0 ;;
-    *) info "Cancelado. No se ha hecho ningún cambio."; exit 0 ;;
-  esac
-}
-
-# Ejecuta la función $2 si la opción $1 está marcada. Se usa "if" y no "&&"
-# para que "set -e" siga deteniendo el script si la función falla.
-si_marcada() {
-  if seleccionada "$1"; then "$2"; fi
+  preguntar_continuar
 }
 
 principal() {
@@ -693,6 +789,7 @@ principal() {
   done
   confirmar
 
+  iniciar_registro ubuntu-desktop
   actualizar_lista_paquetes
   configurar_nombre_equipo
   si_marcada actualizar  actualizar_sistema
@@ -712,6 +809,7 @@ main() {
   comprobar_root
   comprobar_ubuntu
   detectar_usuario_escritorio
+  preseleccionar_virtualizacion
   principal
   info "¡Terminado!"
   if seleccionada reiniciar; then
@@ -721,4 +819,5 @@ main() {
   fi
 }
 
-main "$@"
+# Las pruebas (tests/) cargan las funciones con LINUX_SCRIPT_TEST=1 sin ejecutar nada
+[ "${LINUX_SCRIPT_TEST:-}" = 1 ] || main "$@"
