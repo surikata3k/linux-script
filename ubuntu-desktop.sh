@@ -9,7 +9,7 @@
 #                     prompt de root en rojo)
 #
 # Ejecución en una línea (desde la sesión gráfica del usuario, con sudo):
-#   wget -qO- https://raw.githubusercontent.com/surikata3k/linux-script/main/ubuntu-desktop.sh | sudo bash
+#   wget -qO- https://github.com/surikata3k/linux-script/releases/latest/download/ubuntu-desktop.sh | sudo bash
 #
 set -Eeuo pipefail
 
@@ -31,6 +31,14 @@ error() { echo -e "${ROJO}[ERROR]${NC} $*" >&2; }
 trap 'error "Fallo en la línea $LINENO. Abortando."' ERR
 
 SELLO=$(date +%Y%m%d-%H%M%S)
+
+# Con "su" (sin guion) el PATH no incluye /usr/sbin ni /sbin, y faltarían usermod,
+# update-grub, dhcpcd... Se añaden si no están.
+for _dir in /usr/local/sbin /usr/sbin /sbin; do
+  case ":$PATH:" in *":$_dir:"*) ;; *) PATH="$_dir:$PATH" ;; esac
+done
+unset _dir
+export PATH
 
 # ---------- Comprobaciones previas ----------
 comprobar_root() {
@@ -72,6 +80,12 @@ actualizar_lista_paquetes() {
   apt-get update -y
 }
 
+# ¿Está instalado el paquete? ("dpkg -s" también da por bueno un paquete desinstalado
+# del que solo quedan los ficheros de configuración)
+paquete_instalado() {
+  [ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null)" = installed ]
+}
+
 PAQUETES=()   # se rellena según lo elegido en el menú
 instalar_paquetes() {
   [ "${#PAQUETES[@]}" -gt 0 ] || return 0
@@ -89,7 +103,7 @@ copia_seguridad() {   # copia el fichero (si existe) a fichero.bak-FECHA y muest
 
 # ---------- SSH ----------
 activar_ssh() {
-  if ! dpkg -s openssh-server >/dev/null 2>&1; then
+  if ! paquete_instalado openssh-server; then
     aviso "openssh-server no está instalado; no se puede activar el servicio SSH."
     return 0
   fi
@@ -436,7 +450,7 @@ configurar_cortafuegos() {
     info "Instalando ufw..."
     apt-get "${APT_OPCIONES[@]}" install ufw
   fi
-  if dpkg -s openssh-server >/dev/null 2>&1; then
+  if paquete_instalado openssh-server; then
     info "Permitiendo SSH en el cortafuegos..."
     ufw allow OpenSSH >/dev/null || ufw allow 22/tcp
   fi
@@ -733,10 +747,10 @@ descripcion() {
     pkg:*)                     p="${1#pkg:}" ;;
   esac
   case "$1" in
-    pkg:*)        if dpkg -s "${1#pkg:}" >/dev/null 2>&1; then echo "$p (ya instalado)"; else echo "$p"; fi ;;
-    vscode)       if dpkg -s code >/dev/null 2>&1; then echo "Visual Studio Code (ya instalado)"
+    pkg:*)        if paquete_instalado "${1#pkg:}"; then echo "$p (ya instalado)"; else echo "$p"; fi ;;
+    vscode)       if paquete_instalado code; then echo "Visual Studio Code (ya instalado)"
                   else echo "Visual Studio Code (repositorio oficial de Microsoft)"; fi ;;
-    brave)        if dpkg -s brave-browser >/dev/null 2>&1; then echo "Navegador Brave (ya instalado)"
+    brave)        if paquete_instalado brave-browser; then echo "Navegador Brave (ya instalado)"
                   else echo "Navegador Brave (repositorio oficial de Brave)"; fi ;;
     flatpak)      echo "Flatpak con el repositorio Flathub" ;;
     actualizar)   echo "Actualizar el sistema (apt full-upgrade y autoremove)" ;;

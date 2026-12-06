@@ -17,6 +17,14 @@ trap 'error "Fallo en la línea $LINENO. Abortando."' ERR
 
 SELLO=$(date +%Y%m%d-%H%M%S)
 
+# Con "su" (sin guion) el PATH no incluye /usr/sbin ni /sbin, y faltarían usermod,
+# update-grub, dhcpcd... Se añaden si no están.
+for _dir in /usr/local/sbin /usr/sbin /sbin; do
+  case ":$PATH:" in *":$_dir:"*) ;; *) PATH="$_dir:$PATH" ;; esac
+done
+unset _dir
+export PATH
+
 # ---------- Comprobaciones previas ----------
 comprobar_root() {
   if [ "$(id -u)" -ne 0 ]; then
@@ -57,6 +65,12 @@ actualizar_lista_paquetes() {
   apt-get update -y
 }
 
+# ¿Está instalado el paquete? ("dpkg -s" también da por bueno un paquete desinstalado
+# del que solo quedan los ficheros de configuración)
+paquete_instalado() {
+  [ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null)" = installed ]
+}
+
 PAQUETES=()   # se rellena según lo elegido en el menú
 instalar_paquetes() {
   [ "${#PAQUETES[@]}" -gt 0 ] || return 0
@@ -74,7 +88,7 @@ copia_seguridad() {   # copia el fichero (si existe) a fichero.bak-FECHA y muest
 
 # ---------- SSH ----------
 activar_ssh() {
-  if ! dpkg -s openssh-server >/dev/null 2>&1; then
+  if ! paquete_instalado openssh-server; then
     aviso "openssh-server no está instalado; no se puede activar el servicio SSH."
     return 0
   fi

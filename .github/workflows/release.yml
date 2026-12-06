@@ -15,7 +15,7 @@ jobs:
   publicar:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Los scripts generados están al día con src/
         run: bash build.sh --comprobar

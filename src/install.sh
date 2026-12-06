@@ -5,10 +5,11 @@
 #              y prompt de root en rojo)
 #
 # Ejecución en una línea:
-#   curl -fsSL https://raw.githubusercontent.com/surikata3k/linux-script/main/install.sh | sudo bash
+#   su -
+#   wget -qO- https://github.com/surikata3k/linux-script/releases/latest/download/install.sh | bash
 #
-# o con wget:
-#   wget -qO- https://raw.githubusercontent.com/surikata3k/linux-script/main/install.sh | bash        (como root: su -)
+# o, si ya hay sudo y curl:
+#   curl -fsSL https://github.com/surikata3k/linux-script/releases/latest/download/install.sh | sudo bash
 #
 set -Eeuo pipefail
 
@@ -45,12 +46,9 @@ preguntar_usuario_sudo() {
   propuesto=$(primer_usuario_home)
 
   if ! hay_tty; then
-    USUARIO_SUDO="$propuesto"
-    if [ -n "$USUARIO_SUDO" ]; then
-      aviso "Sin terminal interactiva: se usará el usuario propuesto '$USUARIO_SUDO'."
-    else
-      aviso "Sin terminal interactiva y sin usuarios en /home: no se añadirá nadie a sudo."
-    fi
+    # Dar permisos de administrador sin preguntar sería peligroso
+    USUARIO_SUDO=""
+    aviso "Sin terminal interactiva: no se añade ningún usuario a sudo."
     return
   fi
 
@@ -144,8 +142,9 @@ dns_actuales() {
 preguntar_dns() {
   local respuesta d ok
   if ! hay_tty; then
-    DNS_SERVIDORES=("$DNS_POR_DEFECTO")
-    aviso "Sin terminal interactiva: se usará el DNS $DNS_POR_DEFECTO."
+    # Cambiar el DNS sin preguntar podría romper la resolución de nombres de la red local
+    DNS_SERVIDORES=()
+    aviso "Sin terminal interactiva: no se modifican los servidores DNS."
     return
   fi
   printf 'Servidores DNS actuales: %s\n' "$(dns_actuales)" >/dev/tty
@@ -168,6 +167,7 @@ preguntar_dns() {
 
 configurar_dns() {
   local d otras
+  [ "${#DNS_SERVIDORES[@]}" -gt 0 ] || return 0
   info "Configurando $FICHERO_RESOLV: ${DNS_SERVIDORES[*]}"
   copia_seguridad "$FICHERO_RESOLV"
   # Se conservan las líneas search/domain/options que hubiera
@@ -223,6 +223,14 @@ preguntar_red() {
     aviso "Sin terminal interactiva: no se modifica la configuración de red."
     return
   fi
+  if ! paquete_instalado ifupdown; then
+    aviso "ifupdown no está instalado: este sistema gestiona la red con otro programa"
+    aviso "(NetworkManager, netplan...). No se modifica la configuración de red."
+    return
+  fi
+  if hay_systemd && systemctl is-active --quiet NetworkManager 2>/dev/null; then
+    aviso "NetworkManager está activo: las interfaces que configures aquí dejarán de gestionarse con él."
+  fi
   mapfile -t INTERFACES < <(listar_interfaces)
   if [ "${#INTERFACES[@]}" -eq 0 ]; then
     aviso "No se han encontrado interfaces de red."
@@ -275,6 +283,27 @@ preguntar_red() {
   done
 }
 
+interfaz_ruta_defecto() {   # interfaz por la que sale ahora la ruta por defecto (puede estar vacía)
+  command -v ip >/dev/null 2>&1 || return 0
+  ip -4 route show default 2>/dev/null \
+    | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }'
+}
+
+avisos_red() {   # avisos para el resumen si la configuración elegida puede dejar el equipo sin red
+  local ifc configuradas=0 defecto
+  for ifc in "${INTERFACES[@]}"; do
+    [ "${RED_METODO[$ifc]}" != off ] && configuradas=$((configuradas + 1))
+  done
+  if [ "$configuradas" -eq 0 ]; then
+    echo "  ! Aviso: ninguna interfaz quedará configurada: el equipo no tendrá red al reiniciar."
+  fi
+  defecto=$(interfaz_ruta_defecto)
+  if [ -n "$defecto" ] && [ "${RED_METODO[$defecto]:-}" = off ]; then
+    echo "  ! Aviso: desactivas $defecto, que es la interfaz por la que ahora sale a Internet"
+    echo "    (y probablemente la de tu conexión SSH)."
+  fi
+}
+
 resumen_red() {
   local ifc
   for ifc in "${INTERFACES[@]}"; do
@@ -286,10 +315,33 @@ resumen_red() {
   done
 }
 
+# Escribe las estrofas del fichero actual que no gestiona el script, para conservarlas:
+# las de otras interfaces (puentes, VLAN...), las IPv6 ("inet6"), "mapping" y otros "source".
+# Se quitan las IPv4 ("inet") de las interfaces que se configuran, "lo" y la cabecera.
+estrofas_conservadas() {
+  [ -f "$FICHERO_INTERFACES" ] || return 0
+  GESTIONADAS="lo ${INTERFACES[*]}" awk '
+    BEGIN { n = split(ENVIRON["GESTIONADAS"], g, " "); for (i = 1; i <= n; i++) gest[g[i]] = 1 }
+    function nueva(conservar) { mantener = conservar; dentro = 1 }
+    $1 == "iface" { nueva(!(($2 in gest) && ($3 == "inet" || $2 == "lo"))); if (mantener) print; next }
+    $1 == "auto" || $1 ~ /^allow-/ {
+      linea = $1
+      for (i = 2; i <= NF; i++) if (!($i in gest)) linea = linea " " $i
+      nueva(linea != $1); if (mantener) print linea; next
+    }
+    $1 == "mapping" { nueva(1); print; next }
+    $1 ~ /^source/ { nueva($2 !~ /interfaces\.d\/\*$/); if (mantener) print; next }
+    !dentro { next }                   # comentarios de la cabecera
+    /^[[:space:]]*$/ { next }
+    mantener { print }
+  ' "$FICHERO_INTERFACES"
+}
+
 configurar_red() {
-  local ifc dir
+  local ifc dir conservadas
   [ "${#INTERFACES[@]}" -gt 0 ] || return 0
   info "Escribiendo $FICHERO_INTERFACES..."
+  conservadas=$(estrofas_conservadas)
   copia_seguridad "$FICHERO_INTERFACES"
   dir=$(dirname "$FICHERO_INTERFACES")
   mkdir -p "$dir"
@@ -316,6 +368,11 @@ configurar_red() {
           echo "# $ifc: desactivada (sin configuración)" ;;
       esac
     done
+    if [ -n "$conservadas" ]; then
+      echo
+      echo "# Conservado del fichero anterior (otras interfaces, IPv6...)"
+      echo "$conservadas"
+    fi
   } > "$FICHERO_INTERFACES"
   aviso "La nueva configuración de red se aplicará al reiniciar el equipo."
 }
@@ -387,7 +444,7 @@ descripcion() {
   case "$1" in
     nombre)       echo "Cambiar el nombre del equipo y añadirlo a /etc/hosts como nombre.${DOMINIO_LOCAL}" ;;
     pkg:*)        local p="${1#pkg:}"
-                  if dpkg -s "$p" >/dev/null 2>&1; then echo "Instalar $p (ya instalado)"
+                  if paquete_instalado "$p"; then echo "Instalar $p (ya instalado)"
                   else echo "Instalar $p"; fi ;;
     ssh)          echo "Activar y arrancar el servicio SSH" ;;
     usuario_sudo) echo "Añadir un usuario al grupo sudo" ;;
@@ -414,6 +471,7 @@ confirmar() {
     if seleccionada red && [ "${#INTERFACES[@]}" -gt 0 ]; then
       echo "  - Red IPv4 ($FICHERO_INTERFACES, se aplica al reiniciar):"
       resumen_red
+      avisos_red
     fi
     seleccionada dns_dhcp     && echo "  - Añadir 'nohook resolv.conf' a $FICHERO_DHCPCD"
     seleccionada dns          && echo "  - DNS en $FICHERO_RESOLV: ${DNS_SERVIDORES[*]}"
@@ -434,7 +492,8 @@ principal() {
   if hay_tty; then
     elegir_opciones "Cambios que puede hacer el script:" TAREAS SELECCION
   else
-    aviso "Sin terminal interactiva: se aplicarán todos los cambios."
+    aviso "Sin terminal interactiva: se aplicarán los cambios marcados por defecto, salvo la red,"
+    aviso "los servidores DNS y el usuario de sudo, que necesitan respuesta."
   fi
 
   PAQUETES=()

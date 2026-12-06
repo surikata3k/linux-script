@@ -41,8 +41,9 @@ Cada ejecución guarda todo lo que muestra (desde que se confirma) en
 ## `install.sh` (Debian)
 
 Primero ejecuta `apt update` y después muestra un menú con todos los cambios (todos marcados por
-defecto excepto reiniciar). Sin terminal interactiva aplica todos los cambios excepto la
-configuración de red.
+defecto excepto reiniciar). Sin terminal interactiva aplica los cambios marcados por defecto
+excepto los que necesitan una respuesta: la configuración de red, los servidores DNS y el
+usuario de sudo.
 
 Cambios disponibles:
 
@@ -50,12 +51,15 @@ Cambios disponibles:
   como `127.0.1.1  nombre.home.arpa nombre`.
 - Pregunta qué usuario añadir al grupo `sudo`. Propone el primer usuario con carpeta en `/home`
   (pulsa Intro para aceptarlo, escribe otro nombre o `-` para no añadir ninguno).
-  Sin terminal interactiva, usa el usuario propuesto.
 - Instala `openssh-server`, `curl`, `sudo` y `git` (cada paquete se puede elegir por separado).
 - Activa y arranca el servicio SSH.
 - Configura las interfaces de red IPv4 en `/etc/network/interfaces` (ifupdown): para cada
   interfaz física elige DHCP, manual (IP/prefijo y puerta de enlace opcional) o desactivada.
-  El fichero se reescribe entero y los cambios se aplican al reiniciar el equipo.
+  Se conserva lo demás que hubiera en el fichero (otras interfaces como puentes o VLAN,
+  configuración IPv6...). Los cambios se aplican al reiniciar el equipo. El resumen avisa si
+  ninguna interfaz queda configurada o si desactivas la que ahora da salida a Internet. Si el
+  sistema no usa ifupdown (por ejemplo, gestiona la red con NetworkManager o netplan), no se
+  modifica nada.
 - Desactiva el DNS del DHCP añadiendo `nohook resolv.conf` a `/etc/dhcpcd.conf`, para que el
   cliente DHCP (dhcpcd) no sobrescriba `/etc/resolv.conf`.
 - Configura los servidores DNS de `/etc/resolv.conf` (propone `1.1.1.1`; se pueden poner varios
@@ -69,7 +73,8 @@ Cambios disponibles:
 ### Uso
 
 En una instalación nueva de Debian puede que `sudo` y `curl` aún no estén instalados, así que
-lo más seguro es hacerse root con `su -` y usar `wget`, que viene por defecto:
+lo más seguro es hacerse root con `su -` y usar `wget`, que viene por defecto (con `su` sin
+guion también funciona: el script añade `/usr/sbin` y `/sbin` al `PATH`):
 
 ```bash
 su -

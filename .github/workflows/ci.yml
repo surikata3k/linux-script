@@ -11,7 +11,7 @@ jobs:
     name: Revisión (build, sintaxis y shellcheck)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Los scripts generados están al día con src/
         run: bash build.sh --comprobar
@@ -31,14 +31,14 @@ jobs:
         imagen: ["ubuntu:24.04", "ubuntu:26.04"]
     container: ${{ matrix.imagen }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Dependencias de las pruebas
         run: |
           apt-get update
           # Los nombres de algunos paquetes cambian entre versiones: se instalan los que existan
           paquetes="ca-certificates wget gpg gpgv bsdutils dconf-cli dconf-gsettings-backend libglib2.0-bin
-                    gsettings-desktop-schemas gnome-shell-common ubuntu-settings gnome-terminal-data ptyxis
+                    gsettings-desktop-schemas gnome-shell-common ubuntu-settings gnome-terminal ptyxis
                     gnome-shell-extension-ubuntu-dock gnome-shell-ubuntu-extensions"
           disponibles=$(for p in $paquetes; do apt-cache show "$p" >/dev/null 2>&1 && echo "$p"; done)
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $disponibles
@@ -60,7 +60,7 @@ jobs:
           - { imagen: "debian:13",    script: install.sh }
     container: ${{ matrix.imagen }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # Sin terminal el script aplica las opciones marcadas por defecto. En un contenedor no
       # hay systemd ni sesión gráfica: SSH y ufw solo avisan, y los ajustes del escritorio se

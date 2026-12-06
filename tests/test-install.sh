@@ -46,6 +46,52 @@ contiene "escribe la puerta de enlace" "$(cat "$FICHERO_INTERFACES")" "gateway 1
 contiene "escribe el DHCP"            "$(cat "$FICHERO_INTERFACES")" "iface ens19 inet dhcp"
 cierto "guarda una copia del fichero anterior" test -f "$FICHERO_INTERFACES.bak-$SELLO"
 
+echo "-- /etc/network/interfaces: conserva lo que no gestiona"
+cat > "$FICHERO_INTERFACES" <<'EOF'
+# Cabecera de Debian
+source /etc/network/interfaces.d/*
+
+auto lo br0
+iface lo inet loopback
+
+allow-hotplug ens18
+iface ens18 inet static
+    address 192.168.1.10/24
+iface ens18 inet6 auto
+
+iface br0 inet static
+    bridge_ports ens19
+    address 10.1.1.1/24
+EOF
+INTERFACES=(ens18)
+RED_METODO=([ens18]=dhcp)
+configurar_red >/dev/null
+red=$(cat "$FICHERO_INTERFACES")
+contiene    "configura ens18 por DHCP"         "$red" "iface ens18 inet dhcp"
+no_contiene "quita la IPv4 anterior de ens18"  "$red" "192.168.1.10"
+contiene    "conserva la IPv6 de ens18"        "$red" "iface ens18 inet6 auto"
+contiene    "conserva el puente br0"           "$red" "$(printf 'iface br0 inet static\n    bridge_ports ens19')"
+contiene    "conserva auto br0 (sin lo)"       "$red" "$(printf 'auto br0\n')"
+igual       "una sola línea iface lo"          "$(grep -c '^iface lo' <<< "$red")" 1
+no_contiene "quita la cabecera anterior"       "$red" "Cabecera de Debian"
+
+echo "-- Avisos de red"
+interfaz_ruta_defecto() { echo ens18; }
+INTERFACES=(ens18 ens19)
+RED_METODO=([ens18]=off [ens19]=off)
+contiene "avisa si no queda ninguna interfaz" "$(avisos_red)" "ninguna interfaz"
+contiene "avisa si se desactiva la de salida" "$(avisos_red)" "desactivas ens18"
+RED_METODO=([ens18]=dhcp [ens19]=off)
+igual    "sin avisos si la de salida sigue"   "$(avisos_red)" ""
+
+echo "-- Sin terminal: no toca DNS ni sudo"
+hay_tty() { return 1; }
+preguntar_dns 2>/dev/null >/dev/null
+igual "sin DNS" "${#DNS_SERVIDORES[@]}" 0
+preguntar_usuario_sudo >/dev/null 2>&1
+igual "sin usuario de sudo" "$USUARIO_SUDO" ""
+unset -f hay_tty
+
 echo "-- DNS"
 FICHERO_RESOLV="$TMP_PRUEBA/resolv.conf"
 printf 'search home.arpa\nnameserver 8.8.8.8\n' > "$FICHERO_RESOLV"
