@@ -50,7 +50,12 @@ leer() { DCONF_PROFILE="$TMP_PRUEBA/perfil" GSETTINGS_BACKEND=dconf command gset
 
 echo "-- GNOME"
 igual "tema oscuro"         "$(leer org.gnome.desktop.interface color-scheme)" "'prefer-dark'"
-igual "acento teal"         "$(leer org.gnome.desktop.interface accent-color)" "'teal'"
+# accent-color existe a partir de GNOME 47 (Ubuntu 24.10); en 24.04 el acento lo da el tema Yaru
+if gsettings list-keys org.gnome.desktop.interface 2>/dev/null | grep -qx accent-color; then
+  igual "acento teal"       "$(leer org.gnome.desktop.interface accent-color)" "'teal'"
+else
+  echo "  (sin la clave accent-color en este GNOME: el acento lo da el tema Yaru)"
+fi
 igual "tema GTK3"           "$(leer org.gnome.desktop.interface gtk-theme)" "'Yaru-prussiangreen-dark'"
 igual "iconos"              "$(leer org.gnome.desktop.interface icon-theme)" "'Yaru-prussiangreen'"
 igual "% de batería"        "$(leer org.gnome.desktop.interface show-battery-percentage)" "true"
