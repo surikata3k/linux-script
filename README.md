@@ -8,6 +8,7 @@ Scripts de configuración inicial que se descargan y ejecutan con un solo comand
 | --- | --- | --- |
 | [`install.sh`](#installsh-debian) | Debian (servidor) | Nombre del equipo, usuario en sudo, SSH, red IPv4, DNS, GRUB, IP en la pantalla de login y prompt de root en rojo. |
 | [`ubuntu-desktop.sh`](#ubuntu-desktopsh-ubuntu-desktop) | Ubuntu Desktop 24.04 y 26.04 | Nombre del equipo, aplicaciones (VS Code, Brave, herramientas de máquina virtual…), cortafuegos y ajustes de GNOME: tema oscuro con acento teal, fondo menta, dock y terminal Dracula. |
+| [`postclone.sh`](#postclonesh-vm-clonadas-en-vmware) | Ubuntu Desktop, Ubuntu Server y Debian (VM de VMware) | Para después de clonar una VM: nombre, nueva identidad (machine-id y claves SSH), mDNS, IP fija, SSH sin root, IP en la pantalla de login, prompt de root en rojo y apagar sin iniciar sesión. |
 
 Los dos funcionan igual: primero hacen todas las preguntas con menús (escribe los números para
 marcar o desmarcar, `t` para todos, `n` para ninguno, Intro para continuar o `q` para salir),
@@ -142,18 +143,54 @@ Al empezar hace todas las preguntas y después trabaja solo:
 
 ---
 
+## `postclone.sh` (VM clonadas en VMware)
+
+Para una VM de Ubuntu Desktop, Ubuntu Server o Debian recién clonada con VMware Workstation.
+Los mensajes del script están en catalán. Sin argumentos muestra un menú (con `whiptail`, o con
+preguntas `s/n` si no está instalado) con todo marcado:
+
+```bash
+wget -qO- https://raw.githubusercontent.com/surikata3k/linux-script/main/postclone.sh | sudo bash
+```
+
+También se puede ejecutar sin preguntas indicando las opciones después de `bash -s --`:
+
+```bash
+wget -qO- https://raw.githubusercontent.com/surikata3k/linux-script/main/postclone.sh | sudo bash -s -- -n web01 --tot
+```
+
+| Opción | Qué hace |
+| --- | --- |
+| `-n`, `--nom NOMBRE` | Cambia el nombre (`hostnamectl` y `127.0.1.1` en `/etc/hosts`; en Ubuntu Server evita que cloud-init lo deshaga). |
+| `--identitat` | Regenera `/etc/machine-id` y las claves SSH del servidor y renueva el DHCP. Los clones comparten machine-id, y con systemd-networkd piden la **misma IP** que la VM original. |
+| `--mdns` | Instala `avahi-daemon` y `libnss-mdns`: la VM es accesible como `nombre.local` (Windows 11 lo resuelve de serie). |
+| `--ip-fixa` | Fija como estática la IP, puerta de enlace y DNS actuales del DHCP (en el menú se pueden cambiar). Usa NetworkManager, netplan o ifupdown según el sistema. |
+| `--no-root-ssh` | `PermitRootLogin no` en `/etc/ssh/sshd_config.d/00-postclone.conf`. |
+| `--root-vermell` | Prompt de `root` en rojo (en `/root/.bashrc`, sin duplicarlo). |
+| `--ssh` | Instala y activa `openssh-server`. |
+| `--issue` | Muestra el nombre y la IPv4 (`\n`, `\4`) en la pantalla de login de la consola. |
+| `--apagar` | Apagar sin iniciar sesión: instala `open-vm-tools` (*VM > Power > Shut Down Guest*), Ctrl+Alt+Supr apaga (en VMware se envía con Ctrl+Alt+Insert) y el botón de encendido apaga. |
+| `-a`, `--tot` | Todo lo anterior (el nombre solo si se indica `-n`). |
+
+Las copias de seguridad de los ficheros que cambia se guardan en `/var/backups/postclone/FECHA/`.
+En la red NAT de VMware (VMnet8) el DHCP reparte `.128`–`.254`: para una IP fija es mejor
+escoger una entre `.3` y `.127` (el menú avisa).
+
+---
+
 ## Desarrollo
 
 ```
 src/comun.sh            código común (mensajes, menús, nombre del equipo, apt, registro...)
 src/install.sh          fuente de install.sh
 src/ubuntu-desktop.sh   fuente de ubuntu-desktop.sh
-build.sh                genera install.sh y ubuntu-desktop.sh en la raíz
+src/postclone.sh        fuente de postclone.sh (no usa comun.sh)
+build.sh                genera install.sh, ubuntu-desktop.sh y postclone.sh en la raíz
 tests/                  pruebas
 .github/workflows/      CI y publicación de versiones
 ```
 
-- **No edites `install.sh` ni `ubuntu-desktop.sh` de la raíz**: se generan. Edita `src/` y ejecuta
+- **No edites `install.sh`, `ubuntu-desktop.sh` ni `postclone.sh` de la raíz**: se generan. Edita `src/` y ejecuta
   `./build.sh`, que sustituye la línea `# @incluir comun.sh` por el código común. Los scripts
   generados son un único fichero para que se puedan ejecutar con `wget ... | bash`.
 - **Pruebas**: `bash tests/run.sh`. Las que necesitan algo que no está instalado (dconf y los

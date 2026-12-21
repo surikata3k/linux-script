@@ -20,7 +20,7 @@ jobs:
         run: for f in *.sh src/*.sh tests/*.sh; do bash -n "$f"; done
 
       - name: Shellcheck
-        run: shellcheck -x install.sh ubuntu-desktop.sh build.sh tests/*.sh
+        run: shellcheck -x install.sh ubuntu-desktop.sh postclone.sh build.sh tests/*.sh
 
   pruebas:
     name: Pruebas (${{ matrix.imagen }})
