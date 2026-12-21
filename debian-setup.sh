@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Interactive setup for a fresh Debian 13 (Trixie) server.
-# Every question is asked first; then a summary is shown and all the work runs.
+# It runs apt update, asks the text questions, then the yes/no ones, shows a
+# summary and only then does all the work.
 # Run as root: bash debian-setup.sh
 
 set -uo pipefail
@@ -19,7 +20,9 @@ BASIC_PACKAGES=(
 )
 STEPS=(update vmware packages sudo hostname locale ssh prompt mdns grub lid)
 
-# Answers, filled in by the ask_* functions and used by the do_* functions.
+# Each step <s> has up to four functions, run in this order for all the
+# chosen steps: text_<s> (text questions), yn_<s> (yes/no questions),
+# plan_<s> (summary lines) and do_<s> (the work).
 DO_UPDATE=0
 VM_MACHINE_ID=0 VM_HOST_KEYS=0 VM_HOSTNAME=0 VM_TOOLS=0
 DO_PACKAGES=0
@@ -123,17 +126,18 @@ valid_keyboard() {
 
 # ---------------------------------------------------------------- 1 update --
 
-ask_update() {
-    info "Update system"
+yn_update() {
     DO_UPDATE=0
-    confirm "Run apt update and full-upgrade?" && DO_UPDATE=1
-    (( DO_UPDATE )) && plan "Update the system (apt full-upgrade)"
+    confirm "Upgrade the installed packages (apt full-upgrade)?" && DO_UPDATE=1
+}
+
+plan_update() {
+    (( DO_UPDATE )) && plan "Upgrade the system (apt full-upgrade)"
 }
 
 do_update() {
     (( DO_UPDATE )) || return 0
-    info "Updating the system"
-    apt-get update || return 1
+    info "Upgrading the system"
     DEBIAN_FRONTEND=noninteractive apt-get -y full-upgrade || return 1
     apt-get -y autoremove
     ok "System updated."
@@ -141,27 +145,33 @@ do_update() {
 
 # ------------------------------------------------------- 2 VMware post-clone --
 
-ask_vmware() {
-    info "VMware post-clone"
-    if [[ $(systemd-detect-virt 2>/dev/null) != vmware ]]; then
-        warn "This machine does not look like a VMware VM."
-    fi
-
-    VM_MACHINE_ID=0 VM_HOST_KEYS=0 VM_HOSTNAME=0 VM_TOOLS=0
-    confirm "Regenerate the machine-id?" && VM_MACHINE_ID=1
-    if compgen -G '/etc/ssh/ssh_host_*' >/dev/null; then
-        confirm "Regenerate the SSH host keys?" && VM_HOST_KEYS=1
-    fi
+text_vmware() {
+    VM_HOSTNAME=0
     # When the Hostname step also runs, it asks the question itself.
     if ! in_set hostname; then
         VM_HOSTNAME=1
-        ask_hostname
+        text_hostname
     fi
-    # The VMware guest tools are always installed.
-    dpkg -s open-vm-tools &>/dev/null || VM_TOOLS=1
+}
 
+yn_vmware() {
+    if [[ $(systemd-detect-virt 2>/dev/null) != vmware ]]; then
+        warn "This machine does not look like a VMware VM."
+    fi
+    VM_MACHINE_ID=0 VM_HOST_KEYS=0
+    confirm "Regenerate the machine-id (VMware clone)?" && VM_MACHINE_ID=1
+    if compgen -G '/etc/ssh/ssh_host_*' >/dev/null; then
+        confirm "Regenerate the SSH host keys (VMware clone)?" && VM_HOST_KEYS=1
+    fi
+}
+
+plan_vmware() {
+    # The VMware guest tools are always installed.
+    VM_TOOLS=0
+    dpkg -s open-vm-tools &>/dev/null || VM_TOOLS=1
     (( VM_MACHINE_ID )) && plan "Regenerate the machine-id and drop old DHCP leases"
     (( VM_HOST_KEYS ))  && plan "Regenerate the SSH host keys"
+    (( VM_HOSTNAME ))   && plan_hostname
     (( VM_TOOLS ))      && plan "Install open-vm-tools"
 }
 
@@ -200,26 +210,30 @@ do_vmware() {
 
 # --------------------------------------------------------- 3 basic packages --
 
-ask_packages() {
-    info "Basic packages: ${BASIC_PACKAGES[*]}"
+yn_packages() {
     DO_PACKAGES=0
-    confirm "Install them?" && DO_PACKAGES=1
+    info "Basic packages: ${BASIC_PACKAGES[*]}"
+    confirm "Install the basic packages?" && DO_PACKAGES=1
+}
+
+plan_packages() {
     (( DO_PACKAGES )) && plan "Install basic packages"
 }
 
 do_packages() {
     (( DO_PACKAGES )) || return 0
     info "Installing basic packages"
-    apt-get update || return 1
     apt_install "${BASIC_PACKAGES[@]}" || return 1
     ok "Basic packages installed."
 }
 
 # ------------------------------------------------------------------- 4 sudo --
 
-ask_sudo() {
-    info "sudo"
+text_sudo() {
     ask_user SUDO_TARGET "User to add to the sudo group"
+}
+
+plan_sudo() {
     plan "Install sudo and add $SUDO_TARGET to the sudo group"
 }
 
@@ -234,9 +248,11 @@ do_sudo() {
 
 # --------------------------------------------------------------- 5 hostname --
 
-ask_hostname() {
-    info "Hostname (current: $(hostname))"
-    ask NEW_HOSTNAME "New hostname" "$(hostname)" valid_hostname
+text_hostname() {
+    ask NEW_HOSTNAME "Hostname" "$(hostname)" valid_hostname
+}
+
+plan_hostname() {
     plan "Set the hostname to $NEW_HOSTNAME"
 }
 
@@ -253,17 +269,13 @@ do_hostname() {
 
 # ------------------------------------------------------ 6 timezone & locale --
 
-ask_locale() {
-    local layout variant
-    if [[ -r /etc/default/keyboard ]]; then
-        layout=$(. /etc/default/keyboard; printf '%s' "${XKBLAYOUT-}")
-        variant=$(. /etc/default/keyboard; printf '%s' "${XKBVARIANT-}")
-    fi
-    info "Timezone (current: $(timedatectl show -p Timezone --value 2>/dev/null))," \
-        "locale (current: ${LANG:-unset}) and keyboard (current: ${layout:-unset} ${variant-})"
+text_locale() {
     ask NEW_TIMEZONE "Timezone" "$DEFAULT_TIMEZONE" valid_timezone
     ask NEW_LOCALE "Locale" "$DEFAULT_LOCALE" valid_locale
     ask NEW_KEYBOARD "Keyboard layout and variant" "$DEFAULT_KEYBOARD" valid_keyboard
+}
+
+plan_locale() {
     plan "Set the timezone to $NEW_TIMEZONE and the locale to $NEW_LOCALE"
     plan "Set the keyboard to $NEW_KEYBOARD"
 }
@@ -311,13 +323,16 @@ set_keyboard_var() {
 
 # -------------------------------------------------------------------- 7 SSH --
 
-ask_ssh() {
-    info "SSH"
+text_ssh() {
+    ask_user SSH_KEYS_USER "User that receives the github.com/$GITHUB_KEYS_USER SSH keys"
+}
+
+yn_ssh() {
     SSH_KEYS=0
-    if confirm "Add the public keys from github.com/$GITHUB_KEYS_USER?"; then
-        SSH_KEYS=1
-        ask_user SSH_KEYS_USER "User that receives the keys"
-    fi
+    confirm "Add the github.com/$GITHUB_KEYS_USER SSH keys to $SSH_KEYS_USER?" && SSH_KEYS=1
+}
+
+plan_ssh() {
     plan "Install openssh-server and disable root login"
     (( SSH_KEYS )) && plan "Add the github.com/$GITHUB_KEYS_USER keys to $SSH_KEYS_USER"
 }
@@ -357,9 +372,11 @@ do_ssh() {
 
 # ---------------------------------------------------------- 8 prompt colours --
 
-ask_prompt() {
-    info "Prompt colours (root red, user green)"
-    ask_user PROMPT_USER "User with a green prompt"
+text_prompt() {
+    ask_user PROMPT_USER "User with a green prompt (root gets a red one)"
+}
+
+plan_prompt() {
     plan "Red prompt for root, green prompt for $PROMPT_USER"
 }
 
@@ -385,7 +402,7 @@ do_prompt() {
 
 # -------------------------------------------------------------------- 9 mDNS --
 
-ask_mdns() {
+plan_mdns() {
     plan "Install avahi so the server answers as <hostname>.local"
 }
 
@@ -398,14 +415,16 @@ do_mdns() {
 
 # ----------------------------------------------------------- 10 GRUB timeout --
 
-ask_grub() {
-    info "GRUB timeout"
+yn_grub() {
     DO_GRUB=0
     if [[ ! -f /etc/default/grub ]]; then
-        warn "/etc/default/grub not found; skipping."
+        warn "/etc/default/grub not found; skipping the GRUB timeout."
         return 0
     fi
     confirm "Set the GRUB menu timeout to 0 seconds?" && DO_GRUB=1
+}
+
+plan_grub() {
     (( DO_GRUB )) && plan "Set the GRUB timeout to 0 seconds"
 }
 
@@ -424,10 +443,12 @@ do_grub() {
 
 # --------------------------------------------------------------- 11 lid close --
 
-ask_lid() {
-    info "Lid close"
+yn_lid() {
     DO_LID=0
     confirm "Keep the machine running when the lid is closed?" && DO_LID=1
+}
+
+plan_lid() {
     (( DO_LID )) && plan "Do not suspend when the lid is closed"
 }
 
@@ -448,15 +469,27 @@ EOF
 
 # ------------------------------------------------------------------- main --
 
-# run_steps step... - ask everything, show a summary, then do everything
+# phase <prefix> step... - run <prefix>_<step> for the steps that have one
+phase() {
+    local prefix=$1 s
+    shift
+    for s; do
+        if declare -F "${prefix}_$s" >/dev/null; then
+            "${prefix}_$s"
+        fi
+    done
+}
+
+# run_steps step... - text questions, yes/no questions, summary, then the work
 run_steps() {
     local s line
     STEP_SET=" $* "
     SUMMARY=()
-    for s; do
-        echo
-        "ask_$s"
-    done
+    echo
+    phase text "$@"
+    echo
+    phase yn "$@"
+    phase plan "$@"
 
     echo
     if (( ${#SUMMARY[@]} == 0 )); then
@@ -490,6 +523,9 @@ if [[ ${ID-} != debian || ${VERSION_ID-} != 13 ]]; then
     warn "This script is meant for Debian 13; this is ${PRETTY_NAME:-unknown}."
     confirm "Continue anyway?" || exit 1
 fi
+
+info "Updating the package lists"
+apt-get update || warn "apt update failed; package installs may fail."
 
 while true; do
     cat <<'EOF'
