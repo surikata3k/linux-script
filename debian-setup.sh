@@ -10,7 +10,9 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
 GITHUB_KEYS_USER="surikata3k"
 DEFAULT_TIMEZONE="Europe/Madrid"
-DEFAULT_LOCALE="ca_ES.UTF-8"
+DEFAULT_LOCALE="en_US.UTF-8"
+DEFAULT_KEYBOARD="es cat"   # layout and variant: Catalan
+DEFAULT_DNS="1.1.1.1"
 BASIC_PACKAGES=(
     curl wget net-tools dnsutils iputils-ping
     vim nano htop
@@ -24,7 +26,7 @@ VM_MACHINE_ID=0 VM_HOST_KEYS=0 VM_HOSTNAME=0 VM_TOOLS=0
 DO_PACKAGES=0
 SUDO_TARGET=""
 NEW_HOSTNAME=""
-NEW_TIMEZONE="" NEW_LOCALE=""
+NEW_TIMEZONE="" NEW_LOCALE="" NEW_KEYBOARD=""
 NET_IFACES=() NET_IFACE="" NET_MODE="" NET_ADDR="" NET_GW="" NET_DNS=""
 SSH_KEYS=0 SSH_KEYS_USER=""
 PROMPT_USER=""
@@ -33,7 +35,7 @@ DO_GRUB=0 DO_LID=0
 LAST_USER=""       # default for the next "which user" question
 STEP_SET=""        # steps being run, space separated
 SUMMARY=()         # what will be done, shown before applying
-PENDING_IFACE=""   # interface whose new config is applied on exit (SSH sessions)
+PENDING_NETWORK=() # apply_network arguments, run on exit (SSH sessions)
 
 # ---------------------------------------------------------------- helpers --
 
@@ -132,11 +134,31 @@ valid_locale() {
     awk -v l="$1" '$1 == l { f = 1 } END { exit !f }' /usr/share/i18n/SUPPORTED
 }
 
+# "layout [variant]", checked against the XKB list when it is installed.
+valid_keyboard() {
+    local layout variant extra rules=/usr/share/X11/xkb/rules/base.lst
+    read -r layout variant extra <<< "$1"
+    [[ $layout =~ ^[a-z]+$ && -z $extra ]] || return 1
+    [[ -z $variant || $variant =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+    [[ -r $rules ]] || return 0
+    grep -qE "^  $layout " "$rules" || return 1
+    [[ -z $variant ]] || grep -qE "^  $variant +$layout:" "$rules"
+}
+
 valid_iface_choice() {
     [[ $1 =~ ^[0-9]+$ ]] && (( $1 >= 1 && $1 <= ${#NET_IFACES[@]} ))
 }
 
 valid_net_mode() { [[ $1 == 1 || $1 == 2 ]]; }
+
+# first_host 192.168.1.57/24 -> 192.168.1.1 (the network address plus one)
+first_host() {
+    local ip=${1%/*} prefix=${1#*/} a b c d n
+    IFS=. read -r a b c d <<< "$ip"
+    n=$(( (10#$a << 24) | (10#$b << 16) | (10#$c << 8) | 10#$d ))
+    n=$(( (n & ((0xFFFFFFFF << (32 - 10#$prefix)) & 0xFFFFFFFF)) + 1 ))
+    printf '%d.%d.%d.%d' $(( n >> 24 & 255 )) $(( n >> 16 & 255 )) $(( n >> 8 & 255 )) $(( n & 255 ))
+}
 
 # ---------------------------------------------------------------- 1 update --
 
@@ -272,11 +294,18 @@ do_hostname() {
 # ------------------------------------------------------ 6 timezone & locale --
 
 ask_locale() {
-    info "Timezone (current: $(timedatectl show -p Timezone --value 2>/dev/null))" \
-        "and locale (current: ${LANG:-unset})"
+    local layout variant
+    if [[ -r /etc/default/keyboard ]]; then
+        layout=$(. /etc/default/keyboard; printf '%s' "${XKBLAYOUT-}")
+        variant=$(. /etc/default/keyboard; printf '%s' "${XKBVARIANT-}")
+    fi
+    info "Timezone (current: $(timedatectl show -p Timezone --value 2>/dev/null))," \
+        "locale (current: ${LANG:-unset}) and keyboard (current: ${layout:-unset} ${variant-})"
     ask NEW_TIMEZONE "Timezone" "$DEFAULT_TIMEZONE" valid_timezone
     ask NEW_LOCALE "Locale" "$DEFAULT_LOCALE" valid_locale
+    ask NEW_KEYBOARD "Keyboard layout and variant" "$DEFAULT_KEYBOARD" valid_keyboard
     plan "Set the timezone to $NEW_TIMEZONE and the locale to $NEW_LOCALE"
+    plan "Set the keyboard to $NEW_KEYBOARD"
 }
 
 do_locale() {
@@ -297,6 +326,27 @@ do_locale() {
     locale-gen || return 1
     update-locale LANG="$NEW_LOCALE" || return 1
     ok "Locale set to $NEW_LOCALE (applies on the next login)."
+
+    local layout variant
+    read -r layout variant <<< "$NEW_KEYBOARD"
+    if ! dpkg -s keyboard-configuration console-setup &>/dev/null; then
+        apt_install keyboard-configuration console-setup || return 1
+    fi
+    [[ -f /etc/default/keyboard ]] || printf 'XKBMODEL="pc105"\nXKBOPTIONS=""\nBACKSPACE="guess"\n' > /etc/default/keyboard
+    set_keyboard_var XKBLAYOUT "$layout"
+    set_keyboard_var XKBVARIANT "${variant-}"
+    # Apply it to the console now; otherwise it applies on the next boot.
+    systemctl restart keyboard-setup.service 2>/dev/null
+    ok "Keyboard set to $NEW_KEYBOARD."
+}
+
+# set_keyboard_var NAME value - in /etc/default/keyboard
+set_keyboard_var() {
+    if grep -q "^$1=" /etc/default/keyboard; then
+        sed -i "s/^$1=.*/$1=\"$2\"/" /etc/default/keyboard
+    else
+        printf '%s="%s"\n' "$1" "$2" >> /etc/default/keyboard
+    fi
 }
 
 # ---------------------------------------------------------------- 7 network --
@@ -324,25 +374,40 @@ ask_network() {
     if [[ $NET_MODE == 1 ]]; then
         plan "Network: $NET_IFACE with DHCP"
     else
-        ask NET_ADDR "IP address with prefix (e.g. 192.168.1.10/24)" "" valid_cidr
-        ask NET_GW "Gateway" "" valid_ipv4
-        ask NET_DNS "DNS servers (space separated)" "$NET_GW" valid_dns_list
+        # Default to the address the interface has now (e.g. from DHCP).
+        ask NET_ADDR "IP address with prefix (e.g. 192.168.1.10/24)" \
+            "$(ip -4 -o addr show dev "$NET_IFACE" | awk '{ print $4; exit }')" valid_cidr
+        ask NET_GW "Gateway" "$(first_host "$NET_ADDR")" valid_ipv4
+        ask NET_DNS "DNS servers (space separated)" "$DEFAULT_DNS" valid_dns_list
         plan "Network: $NET_IFACE static $NET_ADDR, gateway $NET_GW, DNS $NET_DNS"
     fi
 }
 
+# apply_network <iface> <old interfaces file> [dns server...]
 apply_network() {
-    local iface=$1
-    ifdown --force "$iface" 2>/dev/null
+    local iface=$1 old=$2 ns
+    shift 2
+    # Bring it down with the old definition so its DHCP client stops too,
+    # and kill any client left over from an earlier run.
+    ifdown --force -i "$old" "$iface" 2>/dev/null
+    dhcpcd -k "$iface" &>/dev/null
+    pkill -f "dhclient.* $iface\$" 2>/dev/null
     ip addr flush dev "$iface"
     ifup "$iface"
+    # Without resolvconf nothing else writes the DNS servers of a static setup,
+    # so write them last, once no DHCP client can overwrite them.
+    if (( $# )); then
+        rm -f /etc/resolv.conf   # it may be a symlink
+        for ns; do printf 'nameserver %s\n' "$ns"; done > /etc/resolv.conf
+    fi
 }
 
 do_network() {
     [[ -n $NET_IFACE ]] || return 0
     info "Writing the network configuration"
-    local ns
-    cp -a /etc/network/interfaces "/etc/network/interfaces.bak.$(date +%Y%m%d%H%M%S)"
+    local backup dns=()
+    backup="/etc/network/interfaces.bak.$(date +%Y%m%d%H%M%S)"
+    cp -a /etc/network/interfaces "$backup"
     {
         printf 'source /etc/network/interfaces.d/*\n\n'
         printf 'auto lo\niface lo inet loopback\n\n'
@@ -358,19 +423,19 @@ do_network() {
         fi
     } > /etc/network/interfaces
 
+    ok "/etc/network/interfaces written (backup in $backup)."
+
     if [[ $NET_MODE == 2 ]] && ! command -v resolvconf &>/dev/null; then
-        cp -a /etc/resolv.conf /etc/resolv.conf.bak 2>/dev/null
-        rm -f /etc/resolv.conf   # it may be a symlink
-        for ns in $NET_DNS; do printf 'nameserver %s\n' "$ns"; done > /etc/resolv.conf
+        cp -aL /etc/resolv.conf /etc/resolv.conf.bak 2>/dev/null
+        read -r -a dns <<< "$NET_DNS"
     fi
-    ok "/etc/network/interfaces written (backup saved next to it)."
 
     if [[ -n ${SSH_CONNECTION-} ]]; then
-        PENDING_IFACE=$NET_IFACE
+        PENDING_NETWORK=("$NET_IFACE" "$backup" "${dns[@]}")
         warn "You are connected over SSH: the change will be applied when you exit this script."
         [[ $NET_MODE == 2 ]] && warn "Reconnect to ${NET_ADDR%/*} afterwards."
     else
-        apply_network "$NET_IFACE" && ok "Network restarted on $NET_IFACE."
+        apply_network "$NET_IFACE" "$backup" "${dns[@]}" && ok "Network restarted on $NET_IFACE."
     fi
 }
 
@@ -546,9 +611,9 @@ run_steps() {
 }
 
 quit() {
-    if [[ -n $PENDING_IFACE ]]; then
-        info "Applying the network change on $PENDING_IFACE (this SSH session will drop)."
-        nohup setsid bash -c "sleep 2; $(declare -f apply_network); apply_network '$PENDING_IFACE'" \
+    if (( ${#PENDING_NETWORK[@]} )); then
+        info "Applying the network change on ${PENDING_NETWORK[0]} (this SSH session will drop)."
+        nohup setsid bash -c "sleep 2; $(declare -f apply_network); apply_network ${PENDING_NETWORK[*]@Q}" \
             >/dev/null 2>&1 &
     fi
     exit 0
@@ -575,7 +640,7 @@ while true; do
   3) Basic packages
   4) sudo
   5) Hostname
-  6) Timezone & locale
+  6) Timezone, locale & keyboard
   7) Network
   8) SSH
   9) Prompt colours
