@@ -1,70 +1,103 @@
 #!/usr/bin/env bash
 # Interactive setup for a fresh Debian 13 (Trixie) server.
+# Every question is asked first; then a summary is shown and all the work runs.
 # Run as root: bash debian-setup.sh
 
 set -uo pipefail
 
+# `su` (without `-`) keeps the user's PATH, which lacks the sbin directories.
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
 GITHUB_KEYS_USER="surikata3k"
 DEFAULT_TIMEZONE="Europe/Madrid"
-DEFAULT_LOCALE="en_US.UTF-8"
+DEFAULT_LOCALE="ca_ES.UTF-8"
 BASIC_PACKAGES=(
     curl wget net-tools dnsutils iputils-ping
     vim nano htop
     git unzip bash-completion tmux
 )
+STEPS=(update vmware packages sudo hostname locale network ssh prompt mdns)
 
+# Answers, filled in by the ask_* functions and used by the do_* functions.
+DO_UPDATE=0
+VM_MACHINE_ID=0 VM_HOST_KEYS=0 VM_HOSTNAME=0 VM_TOOLS=0
+DO_PACKAGES=0
+SUDO_TARGET=""
+NEW_HOSTNAME=""
+NEW_TIMEZONE="" NEW_LOCALE=""
+NET_IFACES=() NET_IFACE="" NET_MODE="" NET_ADDR="" NET_GW="" NET_DNS=""
+SSH_KEYS=0 SSH_KEYS_USER=""
+PROMPT_USER=""
+
+LAST_USER=""       # default for the next "which user" question
+STEP_SET=""        # steps being run, space separated
+SUMMARY=()         # what will be done, shown before applying
 PENDING_IFACE=""   # interface whose new config is applied on exit (SSH sessions)
-RUN_ALL=0
 
 # ---------------------------------------------------------------- helpers --
 
 info()  { printf '\e[1;34m==>\e[0m %s\n' "$*"; }
 ok()    { printf '\e[1;32m OK\e[0m %s\n' "$*"; }
-warn()  { printf '\e[1;33m !!\e[0m %s\n' "$*"; }
+warn()  { printf '\e[1;33m !!\e[0m %s\n' "$*" >&2; }
 error() { printf '\e[1;31mERR\e[0m %s\n' "$*" >&2; }
 
-# ask "Question" "default" -> prints the answer (the prompt goes to stderr)
+# ask VAR "Question" "default" [validator] - repeats until the validator accepts
 ask() {
-    local reply
-    if [[ -n ${2-} ]]; then
-        read -r -p "$1 [$2]: " reply
-    else
-        read -r -p "$1: " reply
-    fi
-    printf '%s' "${reply:-${2-}}"
+    local __var=$1 question=$2 default=${3-} check=${4-} reply
+    while true; do
+        if [[ -n $default ]]; then
+            read -r -p "$question [$default]: " reply || { echo; exit 1; }
+        else
+            read -r -p "$question: " reply || { echo; exit 1; }
+        fi
+        reply=${reply:-$default}
+        if [[ -z $check ]] || "$check" "$reply"; then
+            printf -v "$__var" '%s' "$reply"
+            return 0
+        fi
+        warn "Invalid value: '$reply'"
+    done
 }
 
 # confirm "Question" -> true on yes (default yes)
 confirm() {
     local reply
-    read -r -p "$1 [Y/n]: " reply
+    read -r -p "$1 [Y/n]: " reply || { echo; exit 1; }
     [[ -z $reply || $reply =~ ^[Yy] ]]
 }
+
+plan() { SUMMARY+=("$*"); }
+
+in_set() { [[ $STEP_SET == *" $1 "* ]]; }
 
 apt_install() {
     DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"
 }
 
-# The user to configure: the one who ran sudo, or the first regular user.
+# The user to configure: the last one chosen, the one who ran sudo, or the
+# first regular user.
 default_user() {
-    if [[ -n ${SUDO_USER-} && $SUDO_USER != root ]]; then
+    if [[ -n $LAST_USER ]]; then
+        printf '%s' "$LAST_USER"
+    elif [[ -n ${SUDO_USER-} && $SUDO_USER != root ]]; then
         printf '%s' "$SUDO_USER"
     else
         getent passwd | awk -F: '$3 >= 1000 && $3 < 65534 { print $1; exit }'
     fi
 }
 
+# ask_user VAR "Question"
 ask_user() {
-    local user
-    user=$(ask "$1" "$(default_user)")
-    if [[ -z $user ]] || ! id "$user" &>/dev/null; then
-        error "User '$user' does not exist."
-        return 1
-    fi
-    printf '%s' "$user"
+    ask "$1" "$2" "$(default_user)" is_user
+    LAST_USER=${!1}
 }
 
-user_home() { getent passwd "$1" | cut -d: -f6; }
+user_home()  { getent passwd "$1" | cut -d: -f6; }
+user_group() { id -gn "$1"; }
+
+# ------------------------------------------------------------- validators --
+
+is_user() { [[ -n $1 ]] && id "$1" &>/dev/null; }
 
 valid_ipv4() {
     local ip=$1 octet
@@ -74,24 +107,84 @@ valid_ipv4() {
     done
 }
 
-# ------------------------------------------------------------------ steps --
+valid_cidr() {
+    [[ $1 =~ ^[0-9.]+/[0-9]{1,2}$ ]] && valid_ipv4 "${1%/*}" \
+        && (( 10#${1#*/} >= 1 && 10#${1#*/} <= 32 ))
+}
 
-step_update() {
+valid_dns_list() {
+    local ip
+    [[ -n $1 ]] || return 1
+    for ip in $1; do
+        valid_ipv4 "$ip" || return 1
+    done
+}
+
+valid_hostname() { [[ $1 =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]; }
+
+valid_timezone() { [[ -n $1 && $1 != *..* && -f /usr/share/zoneinfo/$1 ]]; }
+
+# Checked again after installing `locales` if the list is not there yet.
+valid_locale() {
+    [[ $1 =~ ^[A-Za-z0-9_.@-]+$ ]] || return 1
+    [[ -r /usr/share/i18n/SUPPORTED ]] || return 0
+    awk -v l="$1" '$1 == l { f = 1 } END { exit !f }' /usr/share/i18n/SUPPORTED
+}
+
+valid_iface_choice() {
+    [[ $1 =~ ^[0-9]+$ ]] && (( $1 >= 1 && $1 <= ${#NET_IFACES[@]} ))
+}
+
+valid_net_mode() { [[ $1 == 1 || $1 == 2 ]]; }
+
+# ---------------------------------------------------------------- 1 update --
+
+ask_update() {
+    info "Update system"
+    DO_UPDATE=0
+    confirm "Run apt update and full-upgrade?" && DO_UPDATE=1
+    (( DO_UPDATE )) && plan "Update the system (apt full-upgrade)"
+}
+
+do_update() {
+    (( DO_UPDATE )) || return 0
     info "Updating the system"
-    confirm "Run apt update and full-upgrade?" || return 0
     apt-get update || return 1
     DEBIAN_FRONTEND=noninteractive apt-get -y full-upgrade || return 1
     apt-get -y autoremove
     ok "System updated."
 }
 
-step_vmware() {
+# ------------------------------------------------------- 2 VMware post-clone --
+
+ask_vmware() {
     info "VMware post-clone"
     if [[ $(systemd-detect-virt 2>/dev/null) != vmware ]]; then
         warn "This machine does not look like a VMware VM."
     fi
 
-    if confirm "Regenerate the machine-id?"; then
+    VM_MACHINE_ID=0 VM_HOST_KEYS=0 VM_HOSTNAME=0 VM_TOOLS=0
+    confirm "Regenerate the machine-id?" && VM_MACHINE_ID=1
+    if compgen -G '/etc/ssh/ssh_host_*' >/dev/null; then
+        confirm "Regenerate the SSH host keys?" && VM_HOST_KEYS=1
+    fi
+    # When the Hostname step also runs, it asks the question itself.
+    if ! in_set hostname; then
+        VM_HOSTNAME=1
+        ask_hostname
+    fi
+    if ! dpkg -s open-vm-tools &>/dev/null; then
+        confirm "Install open-vm-tools?" && VM_TOOLS=1
+    fi
+
+    (( VM_MACHINE_ID )) && plan "Regenerate the machine-id and drop old DHCP leases"
+    (( VM_HOST_KEYS ))  && plan "Regenerate the SSH host keys"
+    (( VM_TOOLS ))      && plan "Install open-vm-tools"
+}
+
+do_vmware() {
+    if (( VM_MACHINE_ID )); then
+        info "Regenerating the machine-id"
         rm -f /etc/machine-id
         systemd-machine-id-setup || return 1
         if [[ -e /var/lib/dbus/machine-id && ! -L /var/lib/dbus/machine-id ]]; then
@@ -103,88 +196,138 @@ step_vmware() {
         ok "New machine-id: $(cat /etc/machine-id)"
     fi
 
-    if compgen -G '/etc/ssh/ssh_host_*' >/dev/null && confirm "Regenerate the SSH host keys?"; then
+    if (( VM_HOST_KEYS )); then
+        info "Regenerating the SSH host keys"
         rm -f /etc/ssh/ssh_host_*
         ssh-keygen -A || return 1
         systemctl restart ssh
         ok "SSH host keys regenerated (clients will see a host key change warning)."
     fi
 
-    # In "Run all" the hostname is asked in its own step.
-    if (( ! RUN_ALL )); then
-        step_hostname || return 1
+    if (( VM_HOSTNAME )); then
+        do_hostname || return 1
     fi
 
-    if dpkg -s open-vm-tools &>/dev/null; then
-        ok "open-vm-tools is already installed."
-    elif confirm "Install open-vm-tools?"; then
+    if (( VM_TOOLS )); then
+        info "Installing open-vm-tools"
         apt_install open-vm-tools || return 1
         ok "open-vm-tools installed."
     fi
 }
 
-step_packages() {
+# --------------------------------------------------------- 3 basic packages --
+
+ask_packages() {
     info "Basic packages: ${BASIC_PACKAGES[*]}"
-    confirm "Install them?" || return 0
+    DO_PACKAGES=0
+    confirm "Install them?" && DO_PACKAGES=1
+    (( DO_PACKAGES )) && plan "Install basic packages"
+}
+
+do_packages() {
+    (( DO_PACKAGES )) || return 0
+    info "Installing basic packages"
     apt-get update || return 1
     apt_install "${BASIC_PACKAGES[@]}" || return 1
     ok "Basic packages installed."
 }
 
-step_sudo() {
+# ------------------------------------------------------------------- 4 sudo --
+
+ask_sudo() {
     info "sudo"
-    local user
-    user=$(ask_user "User to add to the sudo group") || return 1
+    ask_user SUDO_TARGET "User to add to the sudo group"
+    plan "Install sudo and add $SUDO_TARGET to the sudo group"
+}
+
+do_sudo() {
+    info "Configuring sudo"
     if ! command -v sudo &>/dev/null; then
         apt_install sudo || return 1
     fi
-    usermod -aG sudo "$user" || return 1
-    ok "$user is in the sudo group (log in again to use it)."
+    usermod -aG sudo "$SUDO_TARGET" || return 1
+    ok "$SUDO_TARGET is in the sudo group (log in again to use it)."
 }
 
-step_hostname() {
+# --------------------------------------------------------------- 5 hostname --
+
+ask_hostname() {
     info "Hostname (current: $(hostname))"
-    local new old
-    old=$(hostname)
-    new=$(ask "New hostname" "$old")
-    if [[ ! $new =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]; then
-        error "Invalid hostname: $new"
-        return 1
-    fi
-    hostnamectl set-hostname "$new" || return 1
-    if grep -q '^127\.0\.1\.1[[:space:]]' /etc/hosts; then
-        sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1\t$new/" /etc/hosts
-    else
-        printf '127.0.1.1\t%s\n' "$new" >> /etc/hosts
-    fi
-    ok "Hostname set to $new."
+    ask NEW_HOSTNAME "New hostname" "$(hostname)" valid_hostname
+    plan "Set the hostname to $NEW_HOSTNAME"
 }
 
-step_locale() {
-    info "Timezone (current: $(timedatectl show -p Timezone --value)) and locale (current: ${LANG:-unset})"
-    local tz locale
-    tz=$(ask "Timezone" "$DEFAULT_TIMEZONE")
-    if [[ ! -e /usr/share/zoneinfo/$tz ]]; then
-        error "Unknown timezone: $tz"
-        return 1
+do_hostname() {
+    info "Setting the hostname"
+    hostnamectl set-hostname "$NEW_HOSTNAME" || return 1
+    if grep -q '^127\.0\.1\.1[[:space:]]' /etc/hosts; then
+        sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1\t$NEW_HOSTNAME/" /etc/hosts
+    else
+        printf '127.0.1.1\t%s\n' "$NEW_HOSTNAME" >> /etc/hosts
     fi
-    timedatectl set-timezone "$tz" || return 1
-    ok "Timezone set to $tz."
+    ok "Hostname set to $NEW_HOSTNAME."
+}
 
-    locale=$(ask "Locale" "$DEFAULT_LOCALE")
+# ------------------------------------------------------ 6 timezone & locale --
+
+ask_locale() {
+    info "Timezone (current: $(timedatectl show -p Timezone --value 2>/dev/null))" \
+        "and locale (current: ${LANG:-unset})"
+    ask NEW_TIMEZONE "Timezone" "$DEFAULT_TIMEZONE" valid_timezone
+    ask NEW_LOCALE "Locale" "$DEFAULT_LOCALE" valid_locale
+    plan "Set the timezone to $NEW_TIMEZONE and the locale to $NEW_LOCALE"
+}
+
+do_locale() {
+    info "Setting the timezone and locale"
+    timedatectl set-timezone "$NEW_TIMEZONE" || return 1
+    ok "Timezone set to $NEW_TIMEZONE."
+
     dpkg -s locales &>/dev/null || apt_install locales || return 1
-    if ! grep -q "^${locale} " /usr/share/i18n/SUPPORTED; then
-        error "Unsupported locale: $locale"
+    if ! valid_locale "$NEW_LOCALE"; then
+        error "Unsupported locale: $NEW_LOCALE"
         return 1
     fi
-    if grep -q "^# *${locale} " /etc/locale.gen; then
-        sed -i "s/^# *\(${locale} \)/\1/" /etc/locale.gen
-    elif ! grep -q "^${locale} " /etc/locale.gen; then
-        grep "^${locale} " /usr/share/i18n/SUPPORTED >> /etc/locale.gen
+    if grep -q "^# *${NEW_LOCALE} " /etc/locale.gen; then
+        sed -i "s/^# *\(${NEW_LOCALE} \)/\1/" /etc/locale.gen
+    elif ! grep -q "^${NEW_LOCALE} " /etc/locale.gen; then
+        grep "^${NEW_LOCALE} " /usr/share/i18n/SUPPORTED >> /etc/locale.gen
     fi
     locale-gen || return 1
-    update-locale LANG="$locale" || return 1
-    ok "Locale set to $locale (applies on the next login)."
+    update-locale LANG="$NEW_LOCALE" || return 1
+    ok "Locale set to $NEW_LOCALE (applies on the next login)."
+}
+
+# ---------------------------------------------------------------- 7 network --
+
+ask_network() {
+    info "Network"
+    local i choice
+    NET_IFACES=()
+    for i in /sys/class/net/*; do
+        [[ ${i##*/} == lo ]] || NET_IFACES+=("${i##*/}")
+    done
+    if (( ${#NET_IFACES[@]} == 0 )); then
+        warn "No network interfaces found; skipping."
+        NET_IFACE=""
+        return 0
+    fi
+    for i in "${!NET_IFACES[@]}"; do
+        printf '  %d) %-12s %s\n' "$((i + 1))" "${NET_IFACES[i]}" \
+            "$(ip -4 -o addr show dev "${NET_IFACES[i]}" | awk '{ print $4 }' | paste -sd' ')"
+    done
+    ask choice "Interface" 1 valid_iface_choice
+    NET_IFACE=${NET_IFACES[choice - 1]}
+
+    ask NET_MODE "1) DHCP  2) Static" 1 valid_net_mode
+    if [[ $NET_MODE == 1 ]]; then
+        plan "Network: $NET_IFACE with DHCP"
+    else
+        ask NET_ADDR "IP address with prefix (e.g. 192.168.1.10/24)" "" valid_cidr
+        ask NET_GW "Gateway" "" valid_ipv4
+        ask NET_DNS "DNS servers (space separated)" "$NET_GW" valid_dns_list
+        plan "Network: $NET_IFACE static $NET_ADDR, gateway $NET_GW, DNS $NET_DNS"
+    fi
 }
 
 apply_network() {
@@ -194,84 +337,57 @@ apply_network() {
     ifup "$iface"
 }
 
-step_network() {
-    info "Network"
-    local ifaces=() iface i mode addr gw dns
-    for i in /sys/class/net/*; do
-        [[ ${i##*/} == lo ]] || ifaces+=("${i##*/}")
-    done
-    if (( ${#ifaces[@]} == 0 )); then
-        error "No network interfaces found."
-        return 1
-    fi
-    for i in "${!ifaces[@]}"; do
-        printf '  %d) %-12s %s\n' "$((i + 1))" "${ifaces[i]}" \
-            "$(ip -4 -o addr show dev "${ifaces[i]}" | awk '{ print $4 }' | paste -sd' ')"
-    done
-    i=$(ask "Interface" 1)
-    if [[ ! $i =~ ^[0-9]+$ ]] || (( i < 1 || i > ${#ifaces[@]} )); then
-        error "Invalid choice."
-        return 1
-    fi
-    iface=${ifaces[i - 1]}
-
-    mode=$(ask "1) DHCP  2) Static" 1)
-    case $mode in
-        1)
-            ;;
-        2)
-            addr=$(ask "IP address with prefix (e.g. 192.168.1.10/24)")
-            if [[ ! $addr =~ ^[0-9.]+/[0-9]{1,2}$ ]] || ! valid_ipv4 "${addr%/*}" \
-                || (( 10#${addr#*/} < 1 || 10#${addr#*/} > 32 )); then
-                error "Invalid address: $addr"
-                return 1
-            fi
-            gw=$(ask "Gateway")
-            valid_ipv4 "$gw" || { error "Invalid gateway: $gw"; return 1; }
-            dns=$(ask "DNS servers (space separated)" "$gw")
-            for i in $dns; do
-                valid_ipv4 "$i" || { error "Invalid DNS server: $i"; return 1; }
-            done
-            ;;
-        *)
-            error "Invalid choice."
-            return 1
-            ;;
-    esac
-
+do_network() {
+    [[ -n $NET_IFACE ]] || return 0
+    info "Writing the network configuration"
+    local ns
     cp -a /etc/network/interfaces "/etc/network/interfaces.bak.$(date +%Y%m%d%H%M%S)"
     {
         printf 'source /etc/network/interfaces.d/*\n\n'
         printf 'auto lo\niface lo inet loopback\n\n'
-        printf 'allow-hotplug %s\n' "$iface"
-        if [[ $mode == 1 ]]; then
-            printf 'iface %s inet dhcp\n' "$iface"
+        printf 'allow-hotplug %s\n' "$NET_IFACE"
+        if [[ $NET_MODE == 1 ]]; then
+            printf 'iface %s inet dhcp\n' "$NET_IFACE"
         else
-            printf 'iface %s inet static\n    address %s\n    gateway %s\n' "$iface" "$addr" "$gw"
+            printf 'iface %s inet static\n    address %s\n    gateway %s\n' \
+                "$NET_IFACE" "$NET_ADDR" "$NET_GW"
             if command -v resolvconf &>/dev/null; then
-                printf '    dns-nameservers %s\n' "$dns"
+                printf '    dns-nameservers %s\n' "$NET_DNS"
             fi
         fi
     } > /etc/network/interfaces
 
-    if [[ $mode == 2 ]] && ! command -v resolvconf &>/dev/null; then
+    if [[ $NET_MODE == 2 ]] && ! command -v resolvconf &>/dev/null; then
         cp -a /etc/resolv.conf /etc/resolv.conf.bak 2>/dev/null
         rm -f /etc/resolv.conf   # it may be a symlink
-        for i in $dns; do printf 'nameserver %s\n' "$i"; done > /etc/resolv.conf
+        for ns in $NET_DNS; do printf 'nameserver %s\n' "$ns"; done > /etc/resolv.conf
     fi
     ok "/etc/network/interfaces written (backup saved next to it)."
 
     if [[ -n ${SSH_CONNECTION-} ]]; then
-        PENDING_IFACE=$iface
+        PENDING_IFACE=$NET_IFACE
         warn "You are connected over SSH: the change will be applied when you exit this script."
-        [[ $mode == 2 ]] && warn "Reconnect to ${addr%/*} afterwards."
+        [[ $NET_MODE == 2 ]] && warn "Reconnect to ${NET_ADDR%/*} afterwards."
     else
-        apply_network "$iface" && ok "Network restarted on $iface."
+        apply_network "$NET_IFACE" && ok "Network restarted on $NET_IFACE."
     fi
 }
 
-step_ssh() {
+# -------------------------------------------------------------------- 8 SSH --
+
+ask_ssh() {
     info "SSH"
+    SSH_KEYS=0
+    if confirm "Add the public keys from github.com/$GITHUB_KEYS_USER?"; then
+        SSH_KEYS=1
+        ask_user SSH_KEYS_USER "User that receives the keys"
+    fi
+    plan "Install openssh-server and disable root login"
+    (( SSH_KEYS )) && plan "Add the github.com/$GITHUB_KEYS_USER keys to $SSH_KEYS_USER"
+}
+
+do_ssh() {
+    info "Configuring SSH"
     if ! dpkg -s openssh-server &>/dev/null; then
         apt_install openssh-server || return 1
     fi
@@ -281,16 +397,15 @@ step_ssh() {
     systemctl restart ssh || return 1
     ok "openssh-server running with root login disabled."
 
-    confirm "Add the public keys from github.com/$GITHUB_KEYS_USER?" || return 0
-    local user home keys key added=0
-    user=$(ask_user "User that receives the keys") || return 1
-    home=$(user_home "$user")
+    (( SSH_KEYS )) || return 0
+    local home keys key added=0
+    home=$(user_home "$SSH_KEYS_USER")
     command -v curl &>/dev/null || apt_install curl || return 1
     keys=$(curl -fsSL "https://github.com/$GITHUB_KEYS_USER.keys") || {
         error "Could not download the keys."
         return 1
     }
-    install -d -m 700 -o "$user" -g "$(id -gn "$user")" "$home/.ssh"
+    install -d -m 700 -o "$SSH_KEYS_USER" -g "$(user_group "$SSH_KEYS_USER")" "$home/.ssh"
     touch "$home/.ssh/authorized_keys"
     while IFS= read -r key; do
         [[ $key =~ ^(ssh-|ecdsa-|sk-) ]] || continue
@@ -299,9 +414,17 @@ step_ssh() {
             (( added++ ))
         fi
     done <<< "$keys"
-    chown "$user:$(id -gn "$user")" "$home/.ssh/authorized_keys"
+    chown "$SSH_KEYS_USER:$(user_group "$SSH_KEYS_USER")" "$home/.ssh/authorized_keys"
     chmod 600 "$home/.ssh/authorized_keys"
     ok "$added new key(s) added to $home/.ssh/authorized_keys."
+}
+
+# ---------------------------------------------------------- 9 prompt colours --
+
+ask_prompt() {
+    info "Prompt colours (root red, user green)"
+    ask_user PROMPT_USER "User with a green prompt"
+    plan "Red prompt for root, green prompt for $PROMPT_USER"
 }
 
 # set_prompt <bashrc> <colour code> <owner>
@@ -314,41 +437,61 @@ set_prompt() {
 PS1='\[\e[1;${colour}m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\\\$ '
 # <<< debian-setup prompt <<<
 EOF
-    chown "$owner:$(id -gn "$owner")" "$file"
+    chown "$owner:$(user_group "$owner")" "$file"
 }
 
-step_prompt() {
-    info "Prompt colours (root red, user green)"
+do_prompt() {
+    info "Setting the prompt colours"
     set_prompt /root/.bashrc 31 root
-    ok "Root prompt is red."
-    local user
-    user=$(ask_user "User with a green prompt") || return 1
-    set_prompt "$(user_home "$user")/.bashrc" 32 "$user"
-    ok "$user prompt is green (applies on the next login)."
+    set_prompt "$(user_home "$PROMPT_USER")/.bashrc" 32 "$PROMPT_USER"
+    ok "Root prompt is red, $PROMPT_USER prompt is green (applies on the next login)."
 }
 
-step_mdns() {
-    info "mDNS (avahi)"
+# ------------------------------------------------------------------- 10 mDNS --
+
+ask_mdns() {
+    plan "Install avahi so the server answers as <hostname>.local"
+}
+
+do_mdns() {
+    info "Installing mDNS (avahi)"
     apt_install avahi-daemon libnss-mdns || return 1
     systemctl enable --now avahi-daemon || return 1
     ok "Reachable as $(hostname).local"
 }
 
-STEPS=(step_update step_vmware step_packages step_sudo step_hostname
-       step_locale step_network step_ssh step_prompt step_mdns)
+# ------------------------------------------------------------------- main --
 
-run_step() {
-    echo
-    "$1" || error "Step failed."
-}
-
-step_all() {
-    local s
-    RUN_ALL=1
-    for s in "${STEPS[@]}"; do
-        run_step "$s"
+# run_steps step... - ask everything, show a summary, then do everything
+run_steps() {
+    local s line
+    STEP_SET=" $* "
+    SUMMARY=()
+    for s; do
+        echo
+        "ask_$s"
     done
-    RUN_ALL=0
+
+    echo
+    if (( ${#SUMMARY[@]} == 0 )); then
+        info "Nothing to do."
+        return 0
+    fi
+    info "Summary:"
+    for line in "${SUMMARY[@]}"; do
+        printf '    - %s\n' "$line"
+    done
+    if ! confirm "Apply these changes?"; then
+        warn "Nothing was changed."
+        return 0
+    fi
+
+    for s; do
+        echo
+        "do_$s" || error "Step '$s' failed."
+    done
+    echo
+    ok "Finished."
 }
 
 quit() {
@@ -359,8 +502,6 @@ quit() {
     fi
     exit 0
 }
-
-# ------------------------------------------------------------------- main --
 
 if (( EUID != 0 )); then
     error "Run this script as root."
@@ -393,8 +534,8 @@ while true; do
 EOF
     read -r -p "Choice: " choice || quit
     case $choice in
-        [1-9]|10) run_step "${STEPS[choice - 1]}" ;;
-        11)       step_all ;;
+        [1-9]|10) run_steps "${STEPS[choice - 1]}" ;;
+        11)       run_steps "${STEPS[@]}" ;;
         12)       quit ;;
         *)        warn "Invalid choice." ;;
     esac
