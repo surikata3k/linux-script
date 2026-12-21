@@ -24,5 +24,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" install.sh ubuntu-desktop.sh \
+          gh release create "$GITHUB_REF_NAME" install.sh ubuntu-desktop.sh postclone.sh \
             --title "$GITHUB_REF_NAME" --generate-notes
