@@ -16,7 +16,7 @@ BASIC_PACKAGES=(
     vim nano htop
     git unzip bash-completion tmux
 )
-STEPS=(update vmware packages sudo hostname locale network ssh prompt mdns)
+STEPS=(update vmware packages sudo hostname locale network ssh prompt mdns grub lid)
 
 # Answers, filled in by the ask_* functions and used by the do_* functions.
 DO_UPDATE=0
@@ -28,6 +28,7 @@ NEW_TIMEZONE="" NEW_LOCALE=""
 NET_IFACES=() NET_IFACE="" NET_MODE="" NET_ADDR="" NET_GW="" NET_DNS=""
 SSH_KEYS=0 SSH_KEYS_USER=""
 PROMPT_USER=""
+DO_GRUB=0 DO_LID=0
 
 LAST_USER=""       # default for the next "which user" question
 STEP_SET=""        # steps being run, space separated
@@ -460,6 +461,56 @@ do_mdns() {
     ok "Reachable as $(hostname).local"
 }
 
+# ----------------------------------------------------------- 11 GRUB timeout --
+
+ask_grub() {
+    info "GRUB timeout"
+    DO_GRUB=0
+    if [[ ! -f /etc/default/grub ]]; then
+        warn "/etc/default/grub not found; skipping."
+        return 0
+    fi
+    confirm "Set the GRUB menu timeout to 0 seconds?" && DO_GRUB=1
+    (( DO_GRUB )) && plan "Set the GRUB timeout to 0 seconds"
+}
+
+do_grub() {
+    (( DO_GRUB )) || return 0
+    info "Setting the GRUB timeout"
+    cp -a /etc/default/grub /etc/default/grub.bak
+    if grep -q '^GRUB_TIMEOUT=' /etc/default/grub; then
+        sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/' /etc/default/grub
+    else
+        printf 'GRUB_TIMEOUT=0\n' >> /etc/default/grub
+    fi
+    update-grub || return 1
+    ok "GRUB timeout set to 0 seconds (backup in /etc/default/grub.bak)."
+}
+
+# --------------------------------------------------------------- 12 lid close --
+
+ask_lid() {
+    info "Lid close"
+    DO_LID=0
+    confirm "Keep the machine running when the lid is closed?" && DO_LID=1
+    (( DO_LID )) && plan "Do not suspend when the lid is closed"
+}
+
+do_lid() {
+    (( DO_LID )) || return 0
+    info "Ignoring the lid switch"
+    mkdir -p /etc/systemd/logind.conf.d
+    cat > /etc/systemd/logind.conf.d/10-debian-setup.conf <<'EOF'
+[Login]
+HandleLidSwitch=ignore
+HandleLidSwitchExternalPower=ignore
+HandleLidSwitchDocked=ignore
+EOF
+    # logind re-reads its configuration on SIGHUP without closing sessions.
+    systemctl kill -s HUP systemd-logind || return 1
+    ok "Closing the lid no longer suspends the machine."
+}
+
 # ------------------------------------------------------------------- main --
 
 # run_steps step... - ask everything, show a summary, then do everything
@@ -529,14 +580,16 @@ while true; do
   8) SSH
   9) Prompt colours
  10) mDNS
- 11) Run all
- 12) Exit
+ 11) GRUB timeout 0
+ 12) Lid close: no suspend
+ 13) Run all
+ 14) Exit
 EOF
     read -r -p "Choice: " choice || quit
     case $choice in
-        [1-9]|10) run_steps "${STEPS[choice - 1]}" ;;
-        11)       run_steps "${STEPS[@]}" ;;
-        12)       quit ;;
+        [1-9]|1[0-2]) run_steps "${STEPS[choice - 1]}" ;;
+        13)           run_steps "${STEPS[@]}" ;;
+        14)           quit ;;
         *)        warn "Invalid choice." ;;
     esac
 done
