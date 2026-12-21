@@ -480,13 +480,19 @@ phase() {
     done
 }
 
-# run_steps step... - text questions, yes/no questions, summary, then the work
+# run_steps step... - text questions (hostname first), yes/no questions,
+# summary, the work, and finally a reboot: automatic when every step worked,
+# asked when one failed
 run_steps() {
-    local s line
+    local s line first=() rest=() failed=()
     STEP_SET=" $* "
     SUMMARY=()
+    # The hostname is asked by the Hostname step, or by VMware when it runs alone.
+    for s; do
+        if [[ $s == hostname || $s == vmware ]]; then first+=("$s"); else rest+=("$s"); fi
+    done
     echo
-    phase text "$@"
+    phase text "${first[@]}" "${rest[@]}"
     echo
     phase yn "$@"
     phase plan "$@"
@@ -507,10 +513,25 @@ run_steps() {
 
     for s; do
         echo
-        "do_$s" || error "Step '$s' failed."
+        if ! "do_$s"; then
+            error "Step '$s' failed."
+            failed+=("$s")
+        fi
     done
     echo
-    ok "Finished."
+
+    if (( ${#failed[@]} == 0 )); then
+        ok "Finished without errors."
+        info "Rebooting in 5 seconds (Ctrl+C to cancel)..."
+        sleep 5
+        systemctl reboot
+        exit 0
+    fi
+    error "These steps failed: ${failed[*]}"
+    if confirm "Reboot anyway?"; then
+        systemctl reboot
+        exit 0
+    fi
 }
 
 if (( EUID != 0 )); then
