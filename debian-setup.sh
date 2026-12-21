@@ -12,13 +12,12 @@ GITHUB_KEYS_USER="surikata3k"
 DEFAULT_TIMEZONE="Europe/Madrid"
 DEFAULT_LOCALE="en_US.UTF-8"
 DEFAULT_KEYBOARD="es cat"   # layout and variant: Catalan
-DEFAULT_DNS="1.1.1.1"
 BASIC_PACKAGES=(
     curl wget net-tools dnsutils iputils-ping
     vim nano htop
     git unzip bash-completion tmux
 )
-STEPS=(update vmware packages sudo hostname locale network ssh prompt mdns grub lid)
+STEPS=(update vmware packages sudo hostname locale ssh prompt mdns grub lid)
 
 # Answers, filled in by the ask_* functions and used by the do_* functions.
 DO_UPDATE=0
@@ -27,7 +26,6 @@ DO_PACKAGES=0
 SUDO_TARGET=""
 NEW_HOSTNAME=""
 NEW_TIMEZONE="" NEW_LOCALE="" NEW_KEYBOARD=""
-NET_IFACES=() NET_IFACE="" NET_MODE="" NET_ADDR="" NET_GW="" NET_DNS=""
 SSH_KEYS=0 SSH_KEYS_USER=""
 PROMPT_USER=""
 DO_GRUB=0 DO_LID=0
@@ -35,7 +33,6 @@ DO_GRUB=0 DO_LID=0
 LAST_USER=""       # default for the next "which user" question
 STEP_SET=""        # steps being run, space separated
 SUMMARY=()         # what will be done, shown before applying
-PENDING_NETWORK=() # apply_network arguments, run on exit (SSH sessions)
 
 # ---------------------------------------------------------------- helpers --
 
@@ -102,27 +99,6 @@ user_group() { id -gn "$1"; }
 
 is_user() { [[ -n $1 ]] && id "$1" &>/dev/null; }
 
-valid_ipv4() {
-    local ip=$1 octet
-    [[ $ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
-    for octet in ${ip//./ }; do
-        (( 10#$octet <= 255 )) || return 1
-    done
-}
-
-valid_cidr() {
-    [[ $1 =~ ^[0-9.]+/[0-9]{1,2}$ ]] && valid_ipv4 "${1%/*}" \
-        && (( 10#${1#*/} >= 1 && 10#${1#*/} <= 32 ))
-}
-
-valid_dns_list() {
-    local ip
-    [[ -n $1 ]] || return 1
-    for ip in $1; do
-        valid_ipv4 "$ip" || return 1
-    done
-}
-
 valid_hostname() { [[ $1 =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]; }
 
 valid_timezone() { [[ -n $1 && $1 != *..* && -f /usr/share/zoneinfo/$1 ]]; }
@@ -143,21 +119,6 @@ valid_keyboard() {
     [[ -r $rules ]] || return 0
     grep -qE "^  $layout " "$rules" || return 1
     [[ -z $variant ]] || grep -qE "^  $variant +$layout:" "$rules"
-}
-
-valid_iface_choice() {
-    [[ $1 =~ ^[0-9]+$ ]] && (( $1 >= 1 && $1 <= ${#NET_IFACES[@]} ))
-}
-
-valid_net_mode() { [[ $1 == 1 || $1 == 2 ]]; }
-
-# first_host 192.168.1.57/24 -> 192.168.1.1 (the network address plus one)
-first_host() {
-    local ip=${1%/*} prefix=${1#*/} a b c d n
-    IFS=. read -r a b c d <<< "$ip"
-    n=$(( (10#$a << 24) | (10#$b << 16) | (10#$c << 8) | 10#$d ))
-    n=$(( (n & ((0xFFFFFFFF << (32 - 10#$prefix)) & 0xFFFFFFFF)) + 1 ))
-    printf '%d.%d.%d.%d' $(( n >> 24 & 255 )) $(( n >> 16 & 255 )) $(( n >> 8 & 255 )) $(( n & 255 ))
 }
 
 # ---------------------------------------------------------------- 1 update --
@@ -196,9 +157,8 @@ ask_vmware() {
         VM_HOSTNAME=1
         ask_hostname
     fi
-    if ! dpkg -s open-vm-tools &>/dev/null; then
-        confirm "Install open-vm-tools?" && VM_TOOLS=1
-    fi
+    # The VMware guest tools are always installed.
+    dpkg -s open-vm-tools &>/dev/null || VM_TOOLS=1
 
     (( VM_MACHINE_ID )) && plan "Regenerate the machine-id and drop old DHCP leases"
     (( VM_HOST_KEYS ))  && plan "Regenerate the SSH host keys"
@@ -349,97 +309,7 @@ set_keyboard_var() {
     fi
 }
 
-# ---------------------------------------------------------------- 7 network --
-
-ask_network() {
-    info "Network"
-    local i choice
-    NET_IFACES=()
-    for i in /sys/class/net/*; do
-        [[ ${i##*/} == lo ]] || NET_IFACES+=("${i##*/}")
-    done
-    if (( ${#NET_IFACES[@]} == 0 )); then
-        warn "No network interfaces found; skipping."
-        NET_IFACE=""
-        return 0
-    fi
-    for i in "${!NET_IFACES[@]}"; do
-        printf '  %d) %-12s %s\n' "$((i + 1))" "${NET_IFACES[i]}" \
-            "$(ip -4 -o addr show dev "${NET_IFACES[i]}" | awk '{ print $4 }' | paste -sd' ')"
-    done
-    ask choice "Interface" 1 valid_iface_choice
-    NET_IFACE=${NET_IFACES[choice - 1]}
-
-    ask NET_MODE "1) DHCP  2) Static" 1 valid_net_mode
-    if [[ $NET_MODE == 1 ]]; then
-        plan "Network: $NET_IFACE with DHCP"
-    else
-        # Default to the address the interface has now (e.g. from DHCP).
-        ask NET_ADDR "IP address with prefix (e.g. 192.168.1.10/24)" \
-            "$(ip -4 -o addr show dev "$NET_IFACE" | awk '{ print $4; exit }')" valid_cidr
-        ask NET_GW "Gateway" "$(first_host "$NET_ADDR")" valid_ipv4
-        ask NET_DNS "DNS servers (space separated)" "$DEFAULT_DNS" valid_dns_list
-        plan "Network: $NET_IFACE static $NET_ADDR, gateway $NET_GW, DNS $NET_DNS"
-    fi
-}
-
-# apply_network <iface> <old interfaces file> [dns server...]
-apply_network() {
-    local iface=$1 old=$2 ns
-    shift 2
-    # Bring it down with the old definition so its DHCP client stops too,
-    # and kill any client left over from an earlier run.
-    ifdown --force -i "$old" "$iface" 2>/dev/null
-    dhcpcd -k "$iface" &>/dev/null
-    pkill -f "dhclient.* $iface\$" 2>/dev/null
-    ip addr flush dev "$iface"
-    ifup "$iface"
-    # Without resolvconf nothing else writes the DNS servers of a static setup,
-    # so write them last, once no DHCP client can overwrite them.
-    if (( $# )); then
-        rm -f /etc/resolv.conf   # it may be a symlink
-        for ns; do printf 'nameserver %s\n' "$ns"; done > /etc/resolv.conf
-    fi
-}
-
-do_network() {
-    [[ -n $NET_IFACE ]] || return 0
-    info "Writing the network configuration"
-    local backup dns=()
-    backup="/etc/network/interfaces.bak.$(date +%Y%m%d%H%M%S)"
-    cp -a /etc/network/interfaces "$backup"
-    {
-        printf 'source /etc/network/interfaces.d/*\n\n'
-        printf 'auto lo\niface lo inet loopback\n\n'
-        printf 'allow-hotplug %s\n' "$NET_IFACE"
-        if [[ $NET_MODE == 1 ]]; then
-            printf 'iface %s inet dhcp\n' "$NET_IFACE"
-        else
-            printf 'iface %s inet static\n    address %s\n    gateway %s\n' \
-                "$NET_IFACE" "$NET_ADDR" "$NET_GW"
-            if command -v resolvconf &>/dev/null; then
-                printf '    dns-nameservers %s\n' "$NET_DNS"
-            fi
-        fi
-    } > /etc/network/interfaces
-
-    ok "/etc/network/interfaces written (backup in $backup)."
-
-    if [[ $NET_MODE == 2 ]] && ! command -v resolvconf &>/dev/null; then
-        cp -aL /etc/resolv.conf /etc/resolv.conf.bak 2>/dev/null
-        read -r -a dns <<< "$NET_DNS"
-    fi
-
-    if [[ -n ${SSH_CONNECTION-} ]]; then
-        PENDING_NETWORK=("$NET_IFACE" "$backup" "${dns[@]}")
-        warn "You are connected over SSH: the change will be applied when you exit this script."
-        [[ $NET_MODE == 2 ]] && warn "Reconnect to ${NET_ADDR%/*} afterwards."
-    else
-        apply_network "$NET_IFACE" "$backup" "${dns[@]}" && ok "Network restarted on $NET_IFACE."
-    fi
-}
-
-# -------------------------------------------------------------------- 8 SSH --
+# -------------------------------------------------------------------- 7 SSH --
 
 ask_ssh() {
     info "SSH"
@@ -485,7 +355,7 @@ do_ssh() {
     ok "$added new key(s) added to $home/.ssh/authorized_keys."
 }
 
-# ---------------------------------------------------------- 9 prompt colours --
+# ---------------------------------------------------------- 8 prompt colours --
 
 ask_prompt() {
     info "Prompt colours (root red, user green)"
@@ -513,7 +383,7 @@ do_prompt() {
     ok "Root prompt is red, $PROMPT_USER prompt is green (applies on the next login)."
 }
 
-# ------------------------------------------------------------------- 10 mDNS --
+# -------------------------------------------------------------------- 9 mDNS --
 
 ask_mdns() {
     plan "Install avahi so the server answers as <hostname>.local"
@@ -526,7 +396,7 @@ do_mdns() {
     ok "Reachable as $(hostname).local"
 }
 
-# ----------------------------------------------------------- 11 GRUB timeout --
+# ----------------------------------------------------------- 10 GRUB timeout --
 
 ask_grub() {
     info "GRUB timeout"
@@ -552,7 +422,7 @@ do_grub() {
     ok "GRUB timeout set to 0 seconds (backup in /etc/default/grub.bak)."
 }
 
-# --------------------------------------------------------------- 12 lid close --
+# --------------------------------------------------------------- 11 lid close --
 
 ask_lid() {
     info "Lid close"
@@ -610,15 +480,6 @@ run_steps() {
     ok "Finished."
 }
 
-quit() {
-    if (( ${#PENDING_NETWORK[@]} )); then
-        info "Applying the network change on ${PENDING_NETWORK[0]} (this SSH session will drop)."
-        nohup setsid bash -c "sleep 2; $(declare -f apply_network); apply_network ${PENDING_NETWORK[*]@Q}" \
-            >/dev/null 2>&1 &
-    fi
-    exit 0
-}
-
 if (( EUID != 0 )); then
     error "Run this script as root."
     exit 1
@@ -641,20 +502,19 @@ while true; do
   4) sudo
   5) Hostname
   6) Timezone, locale & keyboard
-  7) Network
-  8) SSH
-  9) Prompt colours
- 10) mDNS
- 11) GRUB timeout 0
- 12) Lid close: no suspend
- 13) Run all
- 14) Exit
+  7) SSH
+  8) Prompt colours
+  9) mDNS
+ 10) GRUB timeout 0
+ 11) Lid close: no suspend
+ 12) Run all
+ 13) Exit
 EOF
-    read -r -p "Choice: " choice || quit
+    read -r -p "Choice: " choice || exit 0
     case $choice in
-        [1-9]|1[0-2]) run_steps "${STEPS[choice - 1]}" ;;
-        13)           run_steps "${STEPS[@]}" ;;
-        14)           quit ;;
-        *)        warn "Invalid choice." ;;
+        [1-9]|1[01]) run_steps "${STEPS[choice - 1]}" ;;
+        12)          run_steps "${STEPS[@]}" ;;
+        13)          exit 0 ;;
+        *)           warn "Invalid choice." ;;
     esac
 done
